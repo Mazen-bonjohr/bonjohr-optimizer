@@ -772,7 +772,9 @@ document.getElementById("appsBody").addEventListener("click", (e) => {
   const btn = e.target.closest("[data-rm-id]");
   if (!btn) return;
   const { rmMgr, rmId, rmName } = btn.dataset;
-  const cmd = rmMgr === "flatpak" ? `flatpak uninstall -y ${rmId}` : `brew uninstall ${rmId}`;
+  const cmd = window.__platformMeta?.platform === "windows"
+    ? (rmMgr === "flatpak" ? `winget uninstall --id ${rmId}` : `choco uninstall ${rmId} -y`)
+    : (rmMgr === "flatpak" ? `flatpak uninstall -y ${rmId}` : `brew uninstall ${rmId}`);
   openConfirm({
     title: `Remove ${rmName}?`,
     desc: `This will uninstall ${rmId} using ${rmMgr}.`,
@@ -788,24 +790,26 @@ document.getElementById("appsBody").addEventListener("click", (e) => {
 document.querySelectorAll("[data-boost]").forEach((btn) =>
   btn.addEventListener("click", () => {
     const action = btn.dataset.boost;
+    const pm = window.__platformMeta;
+    const isWin = pm && pm.platform === "windows";
     const cfg = {
       drop_caches: {
-        title: "Trim Page Cache",
-        desc: "Drops reclaimable Linux disk caches and buffers so reported free memory increases.",
-        cmd: "pkexec sh -c 'sync && echo 3 > /proc/sys/vm/drop_caches'",
-        note: "PolicyKit will ask for your password. Apps stay open.",
+        title: isWin ? pm.trim_title : "Trim Page Cache",
+        desc: isWin ? pm.trim_desc : "Drops reclaimable Linux disk caches and buffers so reported free memory increases.",
+        cmd: isWin ? pm.trim_cmd : "pkexec sh -c 'sync && echo 3 > /proc/sys/vm/drop_caches'",
+        note: isWin ? pm.trim_note : "PolicyKit will ask for your password. Apps stay open.",
       },
       flush_dns: {
         title: "Flush DNS Cache",
-        desc: "Clears cached DNS entries in systemd-resolved.",
-        cmd: "resolvectl flush-caches",
-        note: "May prompt for admin permission if required by system policy.",
+        desc: isWin ? "Clears the Windows DNS resolver cache." : "Clears cached DNS entries in systemd-resolved.",
+        cmd: isWin ? pm.flush_cmd : "resolvectl flush-caches",
+        note: isWin ? "Safe and instant." : "May prompt for admin permission if required by system policy.",
       },
       fstrim: {
-        title: "Run SSD TRIM",
-        desc: "Discards unused blocks on mounted SSD filesystems to maintain write speed.",
-        cmd: "pkexec fstrim -av",
-        note: "PolicyKit will ask for your password. Safe to run periodically.",
+        title: isWin ? "Run SSD ReTrim" : "Run SSD TRIM",
+        desc: isWin ? "Runs Optimize-Volume -ReTrim on drive C:." : "Discards unused blocks on mounted SSD filesystems to maintain write speed.",
+        cmd: isWin ? pm.fstrim_cmd : "pkexec fstrim -av",
+        note: isWin ? "May require running as Administrator." : "PolicyKit will ask for your password. Safe to run periodically.",
       },
     }[action];
     openConfirm({
@@ -1190,10 +1194,65 @@ function updateAutoTrimUi(enabled, threshold, lastTs) {
   }
 }
 
+function applyPlatformMeta(meta) {
+  if (!meta || meta.platform !== "windows") return;
+  window.__platformMeta = meta;
+  const setText = (sel, txt) => {
+    const el = document.querySelector(sel);
+    if (el && txt) el.textContent = txt;
+  };
+  VIEW_META.overview[1] = meta.overview_sub || VIEW_META.overview[1];
+  VIEW_META.boost[1] = meta.boost_sub || VIEW_META.boost[1];
+  VIEW_META.tweaks[1] = meta.tweaks_sub || VIEW_META.tweaks[1];
+  VIEW_META.startup[1] = meta.startup_sub || VIEW_META.startup[1];
+  const sub = document.querySelector(".brand-sub");
+  if (sub) {
+    const ver = document.getElementById("brandVersion")?.textContent || "v1.2";
+    sub.innerHTML = `${escapeHtml(meta.brand_sub || "Windows Optimizer")} · <span id="brandVersion">${escapeHtml(ver)}</span>`;
+  }
+  const autostartStrong = document.querySelector("#setAutostart")?.closest(".setting-row")?.querySelector("strong");
+  const autostartSpan = document.querySelector("#setAutostart")?.closest(".setting-row")?.querySelector("span");
+  if (autostartStrong && meta.autostart_label) autostartStrong.textContent = meta.autostart_label;
+  if (autostartSpan && meta.autostart_desc) autostartSpan.textContent = meta.autostart_desc;
+
+  // Update center labels
+  setText("#btnUpdateFlatpak", meta.upd_btn_1);
+  setText("#btnUpdateBrew", meta.upd_btn_2);
+  setText("#btnUpdateSystem", meta.upd_btn_3);
+  const updCards = document.querySelectorAll("#view-updates .action-card h3");
+  if (updCards[0] && meta.upd_title_1) updCards[0].textContent = meta.upd_title_1;
+  if (updCards[1] && meta.upd_title_2) updCards[1].textContent = meta.upd_title_2;
+  if (updCards[2] && meta.upd_title_3) updCards[2].textContent = meta.upd_title_3;
+
+  // Apps tabs
+  const t1 = document.querySelector('[data-app-tab="flatpak"]');
+  const t2 = document.querySelector('[data-app-tab="brew"]');
+  if (t1 && meta.apps_tab_1) t1.innerHTML = `${escapeHtml(meta.apps_tab_1)} <span id="countFlatpak">0</span>`;
+  if (t2 && meta.apps_tab_2) t2.innerHTML = `${escapeHtml(meta.apps_tab_2)} <span id="countBrew">0</span>`;
+
+  // Boost card 1 title/desc
+  const trimCard = document.querySelector('[data-boost="drop_caches"]')?.closest(".action-card");
+  if (trimCard) {
+    const h3 = trimCard.querySelector("h3");
+    const p = trimCard.querySelector("p");
+    const chip = trimCard.querySelector(".tag-row .chip");
+    if (h3 && meta.trim_title) h3.textContent = meta.trim_title;
+    if (p && meta.trim_desc) p.textContent = meta.trim_desc;
+    if (chip) chip.textContent = "User-level";
+  }
+
+  // Hide Linux-only Add App modal button if Windows launcher picker isn't populated
+  const addBtn = document.getElementById("btnOpenAddStartup");
+  if (addBtn) addBtn.classList.add("hidden");
+  const curSub = document.getElementById("viewSubtitle");
+  if (curSub && VIEW_META[currentView]) curSub.textContent = VIEW_META[currentView][1];
+}
+
 async function loadAppSettings() {
   try {
     const s = await api("/api/settings/app");
-    const verLabel = s.app_version_label || "v1.1";
+    if (s.platform_meta) applyPlatformMeta(s.platform_meta);
+    const verLabel = s.app_version_label || "v1.2";
     document.getElementById("brandVersion").textContent = verLabel;
     document.getElementById("appVersionBadge").textContent = verLabel;
     document.getElementById("appUpdateHeadline").textContent = `Bonjohr Optimizer ${verLabel}`;

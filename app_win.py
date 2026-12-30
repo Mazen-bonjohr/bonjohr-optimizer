@@ -1,0 +1,1672 @@
+#!/usr/bin/env python3
+"""Bonjohr Optimizer — Windows-native local backend (stdlib only, shares web/ with Linux)."""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import ctypes.wintypes
+import json
+import mimetypes
+import os
+import platform
+import re
+import secrets
+import shutil
+import socket
+import string
+import struct
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+import urllib.request
+import uuid
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+# Safe optional import for Windows Registry
+try:
+    import winreg  # type: ignore
+except ImportError:  # Allows syntax/unit testing on Linux
+    winreg = None  # type: ignore
+
+HOME = Path.home().resolve()
+BASE_DIR = Path(__file__).resolve().parent
+WEB_DIR = (BASE_DIR / "web").resolve()
+AUTH_TOKEN = secrets.token_urlsafe(24)
+
+APP_VERSION = "1.2.0"
+APP_VERSION_LABEL = "v1.2"
+APP_CHANGELOG = [
+    "Added synced Windows edition (app_win.py, launch.bat, sync.bat) sharing the exact same UI",
+    "Added Startup Apps manager (enable, disable, add, remove login apps)",
+    "Direct in-app updates with Activity Log output (no confirmation popups, no external terminal)",
+    "Task Manager with live per-process CPU, RAM, GPU %, and VRAM tracking",
+    "Added Program Updates & GitHub linking, Start with Windows, and Auto RAM Trim (%)",
+]
+
+LOCALAPPDATA = Path(os.environ.get("LOCALAPPDATA") or (HOME / "AppData" / "Local"))
+APPDATA = Path(os.environ.get("APPDATA") or (HOME / "AppData" / "Roaming"))
+CFG_DIR = APPDATA / "bonjohr-optimizer"
+APP_CFG_PATH = CFG_DIR / "settings.json"
+DISCORD_CFG_PATH = CFG_DIR / "discord.json"
+
+DEFAULT_DISCORD_CLIENT_ID = "1587759118675087392"
+DEFAULT_DISCORD_ICON_URL = "https://cdn.discordapp.com/app-icons/1587759118675087392/a8faad70946efaff1fa6b581becee2d0.png?size=512"
+
+RUN_KEY_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
+RUN_DISABLED_KEY_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run-BonjohrDisabled"
+AUTOSTART_VALUE_NAME = "Bonjohr Optimizer"
+STARTUP_DIR = APPDATA / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
+
+ALLOWED_POWER_PROFILES = [
+    {
+        "id": "e9a42b02-d5df-448d-aa00-03f14749eb61",
+        "name": "Ultimate Performance",
+        "desc": "Maximum performance for plugged-in gaming & heavy workloads (if available).",
+    },
+    {
+        "id": "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",
+        "name": "High Performance",
+        "desc": "Higher sustained clocks and responsiveness at higher power draw.",
+    },
+    {
+        "id": "381b4222-f694-41f0-9685-ff5bb260df2e",
+        "name": "Balanced",
+        "desc": "Recommended balance of performance and power efficiency.",
+    },
+    {
+        "id": "a1841308-3541-4fab-bc81-f71556f20b4a",
+        "name": "Power Saver",
+        "desc": "Lower power draw and quieter fans for light everyday tasks.",
+    },
+]
+
+ALLOWED_CLEANUP_TARGETS = {
+    "win_temp": "Windows User Temp Files",
+    "win_thumbnails": "Thumbnail Cache",
+    "recycle_bin": "Recycle Bin",
+    "pip_cache": "Pip Cache",
+    "dx_shader": "DirectX Shader Cache",
+    "browser_cookies": "Browser Cookies (Optional)",
+    "steam_shader": "Steam Shader Cache (Optional)",
+}
+
+PLATFORM_META = {
+    "platform": "windows",
+    "os_label": "Windows",
+    "brand_sub": "Windows Optimizer",
+    "overview_sub": "Live Windows performance & health telemetry",
+    "boost_sub": "Real Windows RAM working-set trim, DNS cache & SSD ReTrim",
+    "autostart_label": "Start with Windows",
+    "autostart_desc": "Launch Bonjohr Optimizer automatically when you sign in to Windows.",
+    "trim_title": "Trim RAM Working Sets",
+    "trim_desc": "Asks Windows to reclaim unused memory pages from background processes using EmptyWorkingSet.",
+    "trim_cmd": "psapi!EmptyWorkingSet (accessible user processes)",
+    "trim_note": "Apps stay open and reload needed pages automatically.",
+    "flush_cmd": "ipconfig /flushdns",
+    "fstrim_cmd": "Optimize-Volume -DriveLetter C -ReTrim",
+    "upd_title_1": "Winget Apps",
+    "upd_btn_1": "Update Winget Apps",
+    "upd_title_2": "Chocolatey",
+    "upd_btn_2": "Update Chocolatey",
+    "upd_title_3": "Windows Update",
+    "upd_btn_3": "Open Windows Update",
+    "apps_tab_1": "Winget Apps",
+    "apps_tab_2": "Chocolatey",
+    "tweaks_sub": "Windows power plans (powercfg), Secure Boot & system health",
+    "startup_sub": "Manage apps in Windows Registry Run key & Startup folder.",
+}
+
+CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+_cache_lock = threading.Lock()
+_static_cache: dict[str, Any] = {}
+_jobs_lock = threading.Lock()
+_jobs: dict[str, dict[str, Any]] = {}
+_prev_proc_cpu: dict[int, tuple[float, float]] = {}
+_prev_sys_cpu: tuple[int, int] | None = None
+
+
+def run_cmd(args: list[str], timeout: int = 30, env: dict[str, str] | None = None) -> tuple[int, str, str]:
+    try:
+        proc = subprocess.run(
+            args,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            creationflags=CREATE_NO_WINDOW,
+        )
+        return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
+    except FileNotFoundError:
+        return 127, "", f"Command not found: {args[0]}"
+    except subprocess.TimeoutExpired:
+        return 124, "", f"Command timed out after {timeout}s"
+    except Exception as exc:
+        return 1, "", str(exc)
+
+
+def run_ps(script: str, timeout: int = 20) -> tuple[int, str, str]:
+    return run_cmd(
+        ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+        timeout=timeout,
+    )
+
+
+def create_job(title: str, command_preview: str) -> str:
+    job_id = uuid.uuid4().hex[:12]
+    with _jobs_lock:
+        _jobs[job_id] = {
+            "id": job_id,
+            "title": title,
+            "command": command_preview,
+            "status": "running",
+            "logs": [f"> {command_preview}"],
+            "result": None,
+            "started_at": time.time(),
+            "finished_at": None,
+        }
+    return job_id
+
+
+def append_job_log(job_id: str, line: str) -> None:
+    if not line:
+        return
+    with _jobs_lock:
+        job = _jobs.get(job_id)
+        if job:
+            job["logs"].append(line)
+            if len(job["logs"]) > 500:
+                job["logs"] = job["logs"][-500:]
+
+
+def finish_job(job_id: str, status: str, result: Any = None) -> None:
+    with _jobs_lock:
+        job = _jobs.get(job_id)
+        if job:
+            job["status"] = status
+            job["result"] = result
+            job["finished_at"] = time.time()
+
+
+def run_cmd_streaming(job_id: str, args: list[str], timeout: int = 300) -> int:
+    try:
+        proc = subprocess.Popen(
+            args,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            bufsize=1,
+            creationflags=CREATE_NO_WINDOW,
+        )
+    except FileNotFoundError:
+        append_job_log(job_id, f"ERROR: Command not found: {args[0]}")
+        return 127
+    except Exception as exc:
+        append_job_log(job_id, f"ERROR: {exc}")
+        return 1
+
+    start = time.time()
+    assert proc.stdout is not None
+    try:
+        for line in proc.stdout:
+            append_job_log(job_id, line.rstrip())
+            if time.time() - start > timeout:
+                proc.kill()
+                append_job_log(job_id, f"ERROR: Timed out after {timeout}s")
+                return 124
+        proc.wait(timeout=10)
+        return proc.returncode
+    except Exception as exc:
+        proc.kill()
+        append_job_log(job_id, f"ERROR: {exc}")
+        return 1
+
+
+def format_bytes(num: int) -> str:
+    value = float(max(0, num))
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if value < 1024.0 or unit == "TB":
+            return f"{value:.1f} {unit}" if unit != "B" else f"{int(value)} B"
+        value /= 1024.0
+    return f"{value:.1f} TB"
+
+
+def dir_size(path: Path) -> int:
+    if not path.exists() or path.is_symlink():
+        return 0
+    total = 0
+    try:
+        if path.is_file():
+            return path.stat().st_size
+        for root, dirs, files in os.walk(path, followlinks=False):
+            dirs[:] = [d for d in dirs if not (Path(root) / d).is_symlink()]
+            for name in files:
+                fp = Path(root) / name
+                try:
+                    if not fp.is_symlink():
+                        total += fp.stat().st_size
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    return total
+
+
+def safe_clear_dir(path: Path) -> int:
+    resolved = path.resolve()
+    if resolved == HOME or HOME not in resolved.parents:
+        raise ValueError(f"Refusing to clear unsafe path: {resolved}")
+    if not resolved.exists() or path.is_symlink():
+        return 0
+    freed = 0
+    for entry in list(resolved.iterdir()):
+        try:
+            if entry.is_symlink() or entry.is_file():
+                try:
+                    freed += entry.stat().st_size
+                except OSError:
+                    pass
+                entry.unlink(missing_ok=True)
+            elif entry.is_dir():
+                freed += dir_size(entry)
+                shutil.rmtree(entry, ignore_errors=True)
+        except OSError:
+            continue
+    return freed
+
+
+def get_cached(key: str, ttl: float, loader) -> Any:
+    now = time.time()
+    with _cache_lock:
+        entry = _static_cache.get(key)
+        if entry and now - entry["ts"] < ttl:
+            return entry["val"]
+    val = loader()
+    with _cache_lock:
+        _static_cache[key] = {"ts": now, "val": val}
+    return val
+
+
+def read_meminfo() -> dict[str, int]:
+    if os.name == "nt":
+        class MEMORYSTATUSEX(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", ctypes.c_ulong),
+                ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
+        st = MEMORYSTATUSEX()
+        st.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+        ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st))
+        total = int(st.ullTotalPhys)
+        avail = int(st.ullAvailPhys)
+        used = max(0, total - avail)
+        swap_total = max(0, int(st.ullTotalPageFile) - total)
+        swap_avail = max(0, int(st.ullAvailPageFile) - avail)
+        return {
+            "total": total,
+            "available": avail,
+            "used": used,
+            "cached": 0,
+            "buffers": 0,
+            "swap_total": swap_total,
+            "swap_used": max(0, swap_total - swap_avail),
+            "used_pct": round((used / total) * 100, 1) if total else 0.0,
+        }
+    return {"total": 0, "available": 0, "used": 0, "cached": 0, "buffers": 0, "swap_total": 0, "swap_used": 0, "used_pct": 0.0}
+
+
+def read_cpu_pct() -> float:
+    global _prev_sys_cpu
+    if os.name != "nt":
+        return 0.0
+    try:
+        class FILETIME(ctypes.Structure):
+            _fields_ = [("dwLowDateTime", ctypes.c_ulong), ("dwHighDateTime", ctypes.c_ulong)]
+        idle, kernel, user = FILETIME(), FILETIME(), FILETIME()
+        ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user))
+        to_i = lambda ft: (ft.dwHighDateTime << 32) | ft.dwLowDateTime
+        idle_i = to_i(idle)
+        total_i = to_i(kernel) + to_i(user)
+        if _prev_sys_cpu is None:
+            _prev_sys_cpu = (idle_i, total_i)
+            return 0.0
+        p_idle, p_total = _prev_sys_cpu
+        _prev_sys_cpu = (idle_i, total_i)
+        dt = total_i - p_total
+        di = idle_i - p_idle
+        if dt <= 0:
+            return 0.0
+        return round(max(0.0, min(100.0, (1.0 - di / dt) * 100.0)), 1)
+    except Exception:
+        return 0.0
+
+
+def read_uptime() -> str:
+    if os.name != "nt":
+        return "—"
+    try:
+        seconds = int(ctypes.windll.kernel32.GetTickCount64() // 1000)
+        days, rem = divmod(seconds, 86400)
+        hours, rem = divmod(rem, 3600)
+        mins, _ = divmod(rem, 60)
+        if days:
+            return f"{days}d {hours}h {mins}m"
+        if hours:
+            return f"{hours}h {mins}m"
+        return f"{mins}m"
+    except Exception:
+        return "—"
+
+
+def read_gpu() -> dict[str, Any] | None:
+    rc, out, _ = run_cmd(
+        [
+            "nvidia-smi",
+            "--query-gpu=name,driver_version,temperature.gpu,utilization.gpu,memory.used,memory.total,power.draw,power.limit",
+            "--format=csv,noheader,nounits",
+        ],
+        timeout=5,
+    )
+    if rc != 0 or not out:
+        return None
+    parts = [p.strip() for p in out.splitlines()[0].split(",")]
+    if len(parts) < 8:
+        return None
+    def to_num(val: str) -> float:
+        try:
+            return float(val)
+        except ValueError:
+            return 0.0
+    mem_used = to_num(parts[4])
+    mem_total = to_num(parts[5])
+    return {
+        "name": parts[0],
+        "driver": parts[1],
+        "temp_c": int(to_num(parts[2])),
+        "util_pct": int(to_num(parts[3])),
+        "vram_used_mb": int(mem_used),
+        "vram_total_mb": int(mem_total),
+        "vram_pct": round((mem_used / mem_total) * 100, 1) if mem_total else 0.0,
+        "power_w": round(to_num(parts[6]), 1),
+        "power_limit_w": round(to_num(parts[7]), 1),
+    }
+
+
+def _parse_pmon_int(val: str) -> int:
+    val = (val or "").strip()
+    if not val or val == "-":
+        return 0
+    try:
+        return int(float(val))
+    except ValueError:
+        return 0
+
+
+def get_gpu_processes() -> dict[int, dict[str, Any]]:
+    def _load() -> dict[int, dict[str, Any]]:
+        result: dict[int, dict[str, Any]] = {}
+        rc, out, _ = run_cmd(["nvidia-smi", "pmon", "-c", "1", "-s", "um"], timeout=5)
+        if rc == 0 and out:
+            for line in out.splitlines():
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                parts = line.split()
+                if len(parts) >= 11 and parts[1].isdigit():
+                    pid = int(parts[1])
+                    sm = _parse_pmon_int(parts[3])
+                    mem_bw = _parse_pmon_int(parts[4])
+                    fb = _parse_pmon_int(parts[9])
+                    cmd = " ".join(parts[11:]) if len(parts) > 11 else ""
+                    prev = result.get(pid)
+                    if prev:
+                        prev["gpu_pct"] = max(prev["gpu_pct"], sm)
+                        prev["gpu_mem_pct"] = max(prev["gpu_mem_pct"], mem_bw)
+                        prev["vram_mb"] += fb
+                    else:
+                        result[pid] = {
+                            "gpu_pct": sm,
+                            "gpu_mem_pct": mem_bw,
+                            "vram_mb": fb,
+                            "gpu_type": parts[2],
+                            "gpu_cmd": cmd,
+                        }
+        return result
+    return get_cached("gpu_procs", 1.8, _load)
+
+
+def _collect_all_processes() -> list[dict[str, Any]]:
+    if os.name != "nt":
+        return []
+    gpu_map = get_gpu_processes()
+    mem = read_meminfo()
+    total_mb = (mem["total"] / (1024 * 1024)) or 1.0
+    ncpu = os.cpu_count() or 1
+    now = time.time()
+
+    ps_script = (
+        "Get-Process | Select-Object Id,ProcessName,WorkingSet64,CPU | ConvertTo-Json -Compress"
+    )
+    rc, out, _ = run_ps(ps_script, timeout=8)
+    rows: list[dict[str, Any]] = []
+    seen_pids: set[int] = set()
+    if rc == 0 and out:
+        try:
+            data = json.loads(out)
+            if isinstance(data, dict):
+                data = [data]
+            for item in data:
+                pid = int(item.get("Id") or 0)
+                if pid <= 0:
+                    continue
+                name = str(item.get("ProcessName") or f"pid-{pid}")
+                ws = float(item.get("WorkingSet64") or 0)
+                rss_mb = round(ws / (1024 * 1024), 1)
+                mem_pct = round((rss_mb / total_mb) * 100, 1)
+                cpu_s = float(item.get("CPU") or 0.0)
+                prev = _prev_proc_cpu.get(pid)
+                cpu_pct = 0.0
+                if prev is not None:
+                    dt = now - prev[1]
+                    if dt > 0.2:
+                        cpu_pct = round(max(0.0, min(100.0 * ncpu, ((cpu_s - prev[0]) / dt) * 100.0 / ncpu)), 1)
+                _prev_proc_cpu[pid] = (cpu_s, now)
+                g = gpu_map.get(pid)
+                seen_pids.add(pid)
+                rows.append(
+                    {
+                        "pid": pid,
+                        "name": name,
+                        "mem_pct": mem_pct,
+                        "cpu_pct": cpu_pct,
+                        "rss_mb": rss_mb,
+                        "gpu_pct": g["gpu_pct"] if g else 0,
+                        "gpu_mem_pct": g["gpu_mem_pct"] if g else 0,
+                        "vram_mb": g["vram_mb"] if g else 0,
+                        "gpu_type": g["gpu_type"] if g else "",
+                    }
+                )
+        except Exception:
+            pass
+    for pid, g in gpu_map.items():
+        if pid not in seen_pids and (g["gpu_pct"] > 0 or g["vram_mb"] > 0):
+            rows.append(
+                {
+                    "pid": pid,
+                    "name": g.get("gpu_cmd") or f"pid-{pid}",
+                    "mem_pct": 0.0,
+                    "cpu_pct": 0.0,
+                    "rss_mb": 0.0,
+                    "gpu_pct": g["gpu_pct"],
+                    "gpu_mem_pct": g["gpu_mem_pct"],
+                    "vram_mb": g["vram_mb"],
+                    "gpu_type": g["gpu_type"],
+                }
+            )
+    return rows
+
+
+def get_all_disks() -> list[dict[str, Any]]:
+    disks: list[dict[str, Any]] = []
+    if os.name == "nt":
+        bitmask = ctypes.windll.kernel32.GetLogicalDrives()
+        for i, letter in enumerate(string.ascii_uppercase):
+            if bitmask & (1 << i):
+                root = f"{letter}:\\"
+                try:
+                    dtype = ctypes.windll.kernel32.GetDriveTypeW(root)
+                    if dtype != 3:  # fixed local disks only
+                        continue
+                    du = shutil.disk_usage(root)
+                    if du.total > 0:
+                        disks.append(
+                            {
+                                "id": root,
+                                "name": f"Local Disk ({letter}:)",
+                                "mount": root,
+                                "model": "",
+                                "kind": "Disk",
+                                "fstype": "NTFS",
+                                "total": du.total,
+                                "used": du.used,
+                                "free": du.free,
+                                "used_pct": round((du.used / du.total) * 100, 1),
+                            }
+                        )
+                except OSError:
+                    continue
+    if not disks:
+        disks.append({"id": "C:\\", "name": "Local Disk (C:)", "mount": "C:\\", "model": "", "kind": "Disk", "fstype": "", "total": 0, "used": 0, "free": 0, "used_pct": 0.0})
+    return disks
+
+
+def get_os_summary() -> dict[str, str]:
+    return {
+        "os": platform.platform(),
+        "kernel": platform.version(),
+        "hostname": socket.gethostname(),
+    }
+
+
+def get_secure_boot_state() -> str:
+    rc, out, _ = run_ps("try { if (Confirm-SecureBootUEFI) { 'Enabled' } else { 'Disabled' } } catch { 'Unknown' }", timeout=6)
+    return out.strip() if rc == 0 and out else "unknown"
+
+
+def get_active_power_profile() -> str:
+    rc, out, _ = run_cmd(["powercfg", "/getactivescheme"], timeout=5)
+    if rc == 0 and out:
+        m = re.search(r"([0-9a-fA-F\-]{36})", out)
+        if m:
+            return m.group(1).lower()
+    return "unknown"
+
+
+def get_stats() -> dict[str, Any]:
+    disks = get_cached("disks", 5.0, get_all_disks)
+    all_procs = get_cached("all_procs", 1.8, _collect_all_processes)
+    top_mem = sorted(all_procs, key=lambda r: r["rss_mb"], reverse=True)[:10]
+    top_cpu = sorted(all_procs, key=lambda r: (r["cpu_pct"], r["rss_mb"]), reverse=True)[:10]
+    top_gpu = sorted(
+        [r for r in all_procs if r["gpu_pct"] > 0 or r["vram_mb"] > 0],
+        key=lambda r: (r["gpu_pct"], r["vram_mb"], r["gpu_mem_pct"]),
+        reverse=True,
+    )[:10]
+    cpu_pct = read_cpu_pct()
+    return {
+        "platform": "windows",
+        "cpu_pct": cpu_pct,
+        "load_avg": [cpu_pct, 0.0, 0.0],
+        "cpu_cores": os.cpu_count() or 1,
+        "memory": read_meminfo(),
+        "disk": disks[0],
+        "disks": disks,
+        "uptime": read_uptime(),
+        "gpu": read_gpu(),
+        "power_profile": get_cached("power_profile", 4.0, get_active_power_profile),
+        "secure_boot": get_cached("secure_boot", 30.0, get_secure_boot_state),
+        "system": get_cached("os_summary", 60.0, get_os_summary),
+        "top_processes": top_mem,
+        "top_cpu": top_cpu,
+        "top_gpu": top_gpu,
+        "total_procs": len(all_procs),
+    }
+
+
+def get_task_manager() -> dict[str, Any]:
+    rows = _collect_all_processes()
+    gpu_rows = [r for r in rows if r["gpu_pct"] > 0 or r["vram_mb"] > 0]
+    gpu = read_gpu()
+    mem = read_meminfo()
+    by_cpu = sorted(rows, key=lambda r: (r["cpu_pct"], r["gpu_pct"], r["rss_mb"]), reverse=True)
+    by_mem = sorted(rows, key=lambda r: r["rss_mb"], reverse=True)
+    keep_pids: set[int] = set()
+    selected: list[dict[str, Any]] = []
+    for bucket in (gpu_rows, by_cpu[:90], by_mem[:70]):
+        for r in bucket:
+            if r["pid"] not in keep_pids:
+                keep_pids.add(r["pid"])
+                selected.append(r)
+    selected.sort(key=lambda r: (r["cpu_pct"], r["gpu_pct"], r["rss_mb"]), reverse=True)
+    return {
+        "processes": selected,
+        "summary": {
+            "total_procs": len(rows),
+            "gpu_procs": len(gpu_rows),
+            "mem_used_pct": mem["used_pct"],
+            "mem_used": mem["used"],
+            "mem_total": mem["total"],
+            "gpu_util_pct": gpu["util_pct"] if gpu else 0,
+            "gpu_vram_used_mb": gpu["vram_used_mb"] if gpu else 0,
+            "gpu_vram_total_mb": gpu["vram_total_mb"] if gpu else 0,
+            "gpu_name": gpu["name"] if gpu else "",
+        },
+    }
+
+
+def get_health() -> dict[str, Any]:
+    is_admin = False
+    if os.name == "nt":
+        try:
+            is_admin = bool(ctypes.windll.shell32.IsUserAnAdmin())
+        except Exception:
+            pass
+    shader = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Steam" / "steamapps" / "shadercache"
+    rc, ver_out, _ = run_ps("(Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion') | Select-Object ProductName,DisplayVersion,CurrentBuild | Out-String", timeout=8)
+    rc2, def_out, _ = run_ps("try { $s = Get-MpComputerStatus; \"RealTimeProtection: $($s.RealTimeProtectionEnabled)`nSignaturesUpdated: $($s.AntivirusSignatureLastUpdated)\" } catch { 'Windows Defender status unavailable' }", timeout=8)
+    return {
+        "rpm_ostree": ver_out or platform.platform(),
+        "failed_services": f"Running as Admin: {'Yes' if is_admin else 'No'}\n{def_out or ''}".strip(),
+        "secure_boot": get_secure_boot_state(),
+        "ublue_mok_enrolled": True,
+        "swappiness": "N/A",
+        "dirty_ratio": "N/A",
+        "vfs_cache_pressure": "N/A",
+        "thp": "Windows",
+        "steam_shader_bytes": dir_size(shader),
+        "steam_shader_human": format_bytes(dir_size(shader)),
+    }
+
+
+def find_browser_cookie_files() -> tuple[list[tuple[str, Path]], list[str]]:
+    chromium_roots = [
+        ("Google Chrome", LOCALAPPDATA / "Google/Chrome/User Data"),
+        ("Microsoft Edge", LOCALAPPDATA / "Microsoft/Edge/User Data"),
+        ("Brave", LOCALAPPDATA / "BraveSoftware/Brave-Browser/User Data"),
+        ("Chromium", LOCALAPPDATA / "Chromium/User Data"),
+        ("Vivaldi", LOCALAPPDATA / "Vivaldi/User Data"),
+        ("Opera", APPDATA / "Opera Software/Opera Stable"),
+    ]
+    firefox_roots = [("Firefox", APPDATA / "Mozilla/Firefox/Profiles")]
+    found: list[tuple[str, Path]] = []
+    browsers_seen: list[str] = []
+
+    for label, root in chromium_roots:
+        if not root.is_dir():
+            continue
+        matched = False
+        candidates = [root] + [e for e in root.iterdir() if e.is_dir() and (e.name == "Default" or e.name == "Guest Profile" or e.name.startswith("Profile "))]
+        for entry in candidates:
+            for rel in ("Cookies", "Cookies-journal", "Network/Cookies", "Network/Cookies-journal"):
+                fp = entry / rel
+                if fp.is_file() and not fp.is_symlink():
+                    resolved = fp.resolve()
+                    if "bonjohr-profile" not in resolved.parts:
+                        found.append((label, resolved))
+                        matched = True
+        if matched and label not in browsers_seen:
+            browsers_seen.append(label)
+
+    for label, root in firefox_roots:
+        if not root.is_dir():
+            continue
+        matched = False
+        for entry in root.iterdir():
+            if not entry.is_dir():
+                continue
+            for rel in ("cookies.sqlite", "cookies.sqlite-wal", "cookies.sqlite-shm"):
+                fp = entry / rel
+                if fp.is_file() and not fp.is_symlink():
+                    found.append((label, fp.resolve()))
+                    matched = True
+        if matched and label not in browsers_seen:
+            browsers_seen.append(label)
+    return found, browsers_seen
+
+
+def scan_cleanup() -> list[dict[str, Any]]:
+    temp_dir = Path(os.environ.get("TEMP") or (LOCALAPPDATA / "Temp"))
+    pip_dir = LOCALAPPDATA / "pip" / "Cache"
+    dx_dir = LOCALAPPDATA / "D3DSCache"
+    steam_shader = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Steam" / "steamapps" / "shadercache"
+    explorer_dir = LOCALAPPDATA / "Microsoft" / "Windows" / "Explorer"
+    thumb_b = sum(f.stat().st_size for f in explorer_dir.glob("thumbcache_*.db") if f.is_file()) if explorer_dir.is_dir() else 0
+    cookie_files, cookie_browsers = find_browser_cookie_files()
+    cookie_b = sum(fp.stat().st_size for _, fp in cookie_files if fp.exists())
+    browser_note = f"Found: {', '.join(cookie_browsers)}." if cookie_browsers else "No browser cookie files found."
+
+    return [
+        {"id": "win_temp", "name": "Windows User Temp Files", "desc": "Clears temporary files inside %TEMP%.", "size_bytes": dir_size(temp_dir), "size_human": format_bytes(dir_size(temp_dir)), "safe": True, "needs_admin": False, "default": True},
+        {"id": "win_thumbnails", "name": "Thumbnail Cache", "desc": "Windows Explorer thumbcache_*.db files (rebuilt automatically).", "size_bytes": thumb_b, "size_human": format_bytes(thumb_b), "safe": True, "needs_admin": False, "default": thumb_b > 0},
+        {"id": "recycle_bin", "name": "Recycle Bin", "desc": "Permanently deletes files in the Recycle Bin.", "size_bytes": 0, "size_human": "Check on run", "safe": True, "needs_admin": False, "default": False},
+        {"id": "pip_cache", "name": "Pip Cache", "desc": "Cached Python package downloads.", "size_bytes": dir_size(pip_dir), "size_human": format_bytes(dir_size(pip_dir)), "safe": True, "needs_admin": False, "default": dir_size(pip_dir) > 0},
+        {"id": "dx_shader", "name": "DirectX Shader Cache", "desc": "Compiled DirectX shaders (rebuilt automatically when needed).", "size_bytes": dir_size(dx_dir), "size_human": format_bytes(dir_size(dx_dir)), "safe": True, "needs_admin": False, "default": False},
+        {"id": "browser_cookies", "name": "Browser Cookies (Optional)", "desc": f"Removes website cookies only (will sign you out of sites; leaves extensions untouched). Close browsers first. {browser_note}", "size_bytes": cookie_b, "size_human": format_bytes(cookie_b), "safe": False, "needs_admin": False, "default": False},
+        {"id": "steam_shader", "name": "Steam Shader Cache (Optional)", "desc": "Only clear if low on space — games may stutter briefly while rebuilding shaders.", "size_bytes": dir_size(steam_shader), "size_human": format_bytes(dir_size(steam_shader)), "safe": False, "needs_admin": False, "default": False},
+    ]
+
+
+def execute_cleanup_job(job_id: str, targets: list[str]) -> None:
+    total_freed = 0
+    errors = 0
+    for tid in targets:
+        append_job_log(job_id, f"\n--- {ALLOWED_CLEANUP_TARGETS[tid]} ---")
+        try:
+            if tid == "win_temp":
+                freed = safe_clear_dir(Path(os.environ.get("TEMP") or (LOCALAPPDATA / "Temp")))
+                total_freed += freed
+                append_job_log(job_id, f"Cleared temp files: {format_bytes(freed)}")
+            elif tid == "win_thumbnails":
+                explorer_dir = LOCALAPPDATA / "Microsoft" / "Windows" / "Explorer"
+                freed = 0
+                if explorer_dir.is_dir():
+                    for f in explorer_dir.glob("thumbcache_*.db"):
+                        try:
+                            sz = f.stat().st_size
+                            f.unlink()
+                            freed += sz
+                        except OSError:
+                            pass
+                total_freed += freed
+                append_job_log(job_id, f"Cleared thumbnail cache: {format_bytes(freed)}")
+            elif tid == "recycle_bin":
+                rc = run_cmd_streaming(job_id, ["powershell", "-NoProfile", "-Command", "Clear-RecycleBin -Force -ErrorAction SilentlyContinue"], timeout=60)
+                if rc != 0:
+                    errors += 1
+            elif tid == "pip_cache":
+                freed = safe_clear_dir(LOCALAPPDATA / "pip" / "Cache")
+                total_freed += freed
+                append_job_log(job_id, f"Cleared pip cache: {format_bytes(freed)}")
+            elif tid == "dx_shader":
+                freed = safe_clear_dir(LOCALAPPDATA / "D3DSCache")
+                total_freed += freed
+                append_job_log(job_id, f"Cleared DirectX shader cache: {format_bytes(freed)}")
+            elif tid == "browser_cookies":
+                files, _ = find_browser_cookie_files()
+                freed = 0
+                for label, fp in files:
+                    try:
+                        sz = fp.stat().st_size
+                        fp.unlink()
+                        freed += sz
+                        append_job_log(job_id, f"Removed {label}: {fp.name} ({format_bytes(sz)})")
+                    except OSError as exc:
+                        append_job_log(job_id, f"Skipped {fp.name} (browser open?): {exc}")
+                total_freed += freed
+            elif tid == "steam_shader":
+                steam_shader = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Steam" / "steamapps" / "shadercache"
+                if steam_shader.is_dir():
+                    for entry in list(steam_shader.iterdir()):
+                        try:
+                            if entry.is_file():
+                                total_freed += entry.stat().st_size
+                                entry.unlink(missing_ok=True)
+                            elif entry.is_dir():
+                                total_freed += dir_size(entry)
+                                shutil.rmtree(entry, ignore_errors=True)
+                        except OSError:
+                            pass
+                    append_job_log(job_id, "Cleared Steam shader cache.")
+        except Exception as exc:
+            errors += 1
+            append_job_log(job_id, f"ERROR: {exc}")
+    append_job_log(job_id, f"\nCleanup finished. Direct cache freed: {format_bytes(total_freed)}.")
+    finish_job(job_id, "error" if errors else "done", {"freed_bytes": total_freed, "freed_human": format_bytes(total_freed)})
+
+
+def list_installed_apps() -> dict[str, Any]:
+    wingets: list[dict[str, Any]] = []
+    if shutil.which("winget"):
+        rc, out, _ = run_cmd(["winget", "list", "--accept-source-agreements"], timeout=25)
+        if rc == 0 and out:
+            for line in out.splitlines():
+                if "---" in line or not line.strip() or line.startswith("Name "):
+                    continue
+                cols = re.split(r"\s{2,}", line.strip())
+                if len(cols) >= 2:
+                    wingets.append({
+                        "manager": "flatpak",
+                        "name": cols[0],
+                        "id": cols[1],
+                        "version": cols[2] if len(cols) > 2 else "",
+                        "origin": "winget",
+                        "scope": "user",
+                    })
+    chocos: list[dict[str, Any]] = []
+    if shutil.which("choco"):
+        rc2, out2, _ = run_cmd(["choco", "list", "--local-only"], timeout=20)
+        if rc2 == 0 and out2:
+            for line in out2.splitlines():
+                parts = line.strip().split()
+                if len(parts) == 2 and parts[0].lower() not in ("chocolatey", "packages"):
+                    chocos.append({"manager": "brew", "name": parts[0], "id": parts[0], "version": parts[1], "origin": "chocolatey", "scope": "system"})
+    return {"flatpak": wingets, "brew": chocos}
+
+
+def execute_app_remove_job(job_id: str, manager: str, app_id: str) -> None:
+    if manager == "flatpak":
+        args = ["winget", "uninstall", "--id", app_id, "--silent", "--accept-source-agreements"]
+    else:
+        args = ["choco", "uninstall", app_id, "-y"]
+    rc = run_cmd_streaming(job_id, args, timeout=180)
+    finish_job(job_id, "done" if rc == 0 else "error", {"removed": app_id, "exit_code": rc})
+
+
+def check_updates() -> dict[str, Any]:
+    fp_updates: list[dict[str, Any]] = []
+    fp_err = ""
+    if shutil.which("winget"):
+        rc, out, err = run_cmd(["winget", "upgrade", "--accept-source-agreements"], timeout=35)
+        if rc == 0 and out:
+            for line in out.splitlines():
+                if "---" in line or not line.strip() or line.startswith(("Name ", "No installed")):
+                    continue
+                cols = re.split(r"\s{2,}", line.strip())
+                if len(cols) >= 4:
+                    fp_updates.append({"name": cols[0], "id": cols[1], "version": cols[3]})
+        elif rc != 0:
+            fp_err = err or "Could not query winget upgrades."
+    else:
+        fp_err = "winget is not installed."
+
+    brew_updates: list[dict[str, Any]] = []
+    brew_err = ""
+    if shutil.which("choco"):
+        rc2, out2, _ = run_cmd(["choco", "outdated", "-r"], timeout=30)
+        if rc2 == 0 and out2:
+            for line in out2.splitlines():
+                parts = line.split("|")
+                if len(parts) >= 3:
+                    brew_updates.append({"name": parts[0], "current": parts[1], "latest": parts[2]})
+    else:
+        brew_err = "Chocolatey is not installed (optional)."
+
+    return {
+        "flatpak": fp_updates,
+        "flatpak_error": fp_err,
+        "brew": brew_updates,
+        "brew_error": brew_err,
+        "system_check": "Click Update to open Windows Update settings.",
+        "system_has_update": False,
+    }
+
+
+def execute_update_job(job_id: str, target: str) -> None:
+    if target == "flatpak":
+        rc = run_cmd_streaming(job_id, ["winget", "upgrade", "--all", "--accept-source-agreements", "--accept-package-agreements"], timeout=600)
+    elif target == "brew":
+        if not shutil.which("choco"):
+            append_job_log(job_id, "Chocolatey is not installed on this PC.")
+            finish_job(job_id, "done")
+            return
+        rc = run_cmd_streaming(job_id, ["choco", "upgrade", "all", "-y"], timeout=600)
+    elif target == "system":
+        append_job_log(job_id, "Opening Windows Update settings...")
+        os.startfile("ms-settings:windowsupdate")  # type: ignore[attr-defined]
+        rc = 0
+    else:
+        finish_job(job_id, "error")
+        return
+    finish_job(job_id, "done" if rc == 0 else "error", {"exit_code": rc})
+
+
+def trim_windows_working_sets(job_id: str) -> int:
+    before = read_meminfo()
+    append_job_log(job_id, f"Before: Used {format_bytes(before['used'])}, Available {format_bytes(before['available'])}")
+    trimmed = 0
+    if os.name == "nt":
+        k32 = ctypes.windll.kernel32
+        psapi = ctypes.windll.psapi
+        PROCESS_SET_QUOTA = 0x0100
+        PROCESS_QUERY_INFORMATION = 0x0400
+        rc, out, _ = run_ps("Get-Process | ForEach-Object { $_.Id }", timeout=10)
+        if rc == 0 and out:
+            for line in out.splitlines():
+                line = line.strip()
+                if not line.isdigit():
+                    continue
+                pid = int(line)
+                h = k32.OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_INFORMATION, False, pid)
+                if h:
+                    try:
+                        if psapi.EmptyWorkingSet(h):
+                            trimmed += 1
+                    finally:
+                        k32.CloseHandle(h)
+    time.sleep(0.4)
+    after = read_meminfo()
+    reclaimed = max(0, before["used"] - after["used"])
+    append_job_log(job_id, f"After:  Used {format_bytes(after['used'])}, Available {format_bytes(after['available'])}")
+    append_job_log(job_id, f"Trimmed working sets on {trimmed} process(es). Reclaimed ~{format_bytes(reclaimed)}.")
+    return 0
+
+
+def execute_boost_job(job_id: str, action: str) -> None:
+    if action == "drop_caches":
+        rc = trim_windows_working_sets(job_id)
+        finish_job(job_id, "done" if rc == 0 else "error")
+    elif action == "flush_dns":
+        rc = run_cmd_streaming(job_id, ["ipconfig", "/flushdns"], timeout=20)
+        finish_job(job_id, "done" if rc == 0 else "error")
+    elif action == "fstrim":
+        rc = run_cmd_streaming(job_id, ["powershell", "-NoProfile", "-Command", "Optimize-Volume -DriveLetter C -ReTrim -Verbose"], timeout=180)
+        finish_job(job_id, "done" if rc == 0 else "error")
+
+
+def _is_excluded_startup_entry(name: str, value: str) -> bool:
+    return "digitalzen" in f"{name}\n{value}".lower()
+
+
+def _autostart_cmd() -> str:
+    bat = str((BASE_DIR / "launch.bat").resolve())
+    return f'"{bat}"'
+
+
+def is_self_autostart_enabled() -> bool:
+    if winreg is None:
+        return False
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY_PATH, 0, winreg.KEY_READ) as k:
+            winreg.QueryValueEx(k, AUTOSTART_VALUE_NAME)
+            return True
+    except OSError:
+        return False
+
+
+def set_self_autostart(enabled: bool) -> bool:
+    if winreg is None:
+        return False
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY_PATH) as k:
+        if enabled:
+            winreg.SetValueEx(k, AUTOSTART_VALUE_NAME, 0, winreg.REG_SZ, _autostart_cmd())
+            return True
+        try:
+            winreg.DeleteValue(k, AUTOSTART_VALUE_NAME)
+        except FileNotFoundError:
+            pass
+    return False
+
+
+def list_startup_apps() -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    if winreg is not None:
+        for enabled, path in ((True, RUN_KEY_PATH), (False, RUN_DISABLED_KEY_PATH)):
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_READ) as k:
+                    idx = 0
+                    while True:
+                        try:
+                            name, val, _ = winreg.EnumValue(k, idx)
+                            idx += 1
+                        except OSError:
+                            break
+                        if _is_excluded_startup_entry(name, str(val)):
+                            continue
+                        items.append(
+                            {
+                                "file": f"reg:{name}",
+                                "name": name,
+                                "comment": "Windows Registry (HKCU Run)",
+                                "exec": str(val),
+                                "enabled": enabled,
+                                "is_self": name == AUTOSTART_VALUE_NAME,
+                            }
+                        )
+            except OSError:
+                pass
+    if STARTUP_DIR.is_dir():
+        for fp in sorted(STARTUP_DIR.iterdir()):
+            if fp.suffix.lower() not in (".lnk", ".bat", ".cmd", ".disabled"):
+                continue
+            enabled = not fp.name.lower().endswith(".disabled")
+            if _is_excluded_startup_entry(fp.name, str(fp)):
+                continue
+            items.append(
+                {
+                    "file": f"dir:{fp.name}",
+                    "name": fp.name.replace(".disabled", ""),
+                    "comment": "Windows Startup Folder",
+                    "exec": str(fp),
+                    "enabled": enabled,
+                    "is_self": False,
+                }
+            )
+    items.sort(key=lambda x: (0 if x["is_self"] else 1, x["name"].lower()))
+    return items
+
+
+def toggle_startup_app(item_id: str, enabled: bool) -> bool:
+    if item_id.startswith("reg:") and winreg is not None:
+        name = item_id[4:]
+        if _is_excluded_startup_entry(name, name):
+            return False
+        src_path = RUN_DISABLED_KEY_PATH if enabled else RUN_KEY_PATH
+        dst_path = RUN_KEY_PATH if enabled else RUN_DISABLED_KEY_PATH
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, src_path) as src:
+            val, vtype = winreg.QueryValueEx(src, name)
+            if _is_excluded_startup_entry(name, str(val)):
+                return False
+            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, dst_path) as dst:
+                winreg.SetValueEx(dst, name, 0, vtype, val)
+            winreg.DeleteValue(src, name)
+        return True
+    if item_id.startswith("dir:"):
+        fname = item_id[4:]
+        if "/" in fname or "\\" in fname or _is_excluded_startup_entry(fname, fname):
+            return False
+        p = STARTUP_DIR / fname
+        if not p.exists():
+            return False
+        if enabled and fname.endswith(".disabled"):
+            p.rename(STARTUP_DIR / fname[:-9])
+        elif not enabled and not fname.endswith(".disabled"):
+            p.rename(STARTUP_DIR / f"{fname}.disabled")
+        return True
+    return False
+
+
+def remove_startup_app(item_id: str) -> bool:
+    if item_id.startswith("reg:") and winreg is not None:
+        name = item_id[4:]
+        if _is_excluded_startup_entry(name, name):
+            return False
+        for path in (RUN_KEY_PATH, RUN_DISABLED_KEY_PATH):
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_SET_VALUE) as k:
+                    winreg.DeleteValue(k, name)
+                    return True
+            except OSError:
+                continue
+        return False
+    if item_id.startswith("dir:"):
+        fname = item_id[4:]
+        if "/" in fname or "\\" in fname or _is_excluded_startup_entry(fname, fname):
+            return False
+        p = STARTUP_DIR / fname
+        if p.is_file():
+            p.unlink(missing_ok=True)
+            return True
+    return False
+
+
+def _detect_git_github_repo() -> str:
+    rc, out, _ = run_cmd(["git", "-C", str(BASE_DIR), "remote", "get-url", "origin"], timeout=4)
+    if rc != 0 or not out:
+        return ""
+    m = re.search(r"github\.com[:/]([A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+?)(?:\.git)?/?$", out.strip())
+    return m.group(1) if m else ""
+
+
+def _normalize_update_url(raw_url: str) -> str:
+    url = str(raw_url or "").strip()[:300]
+    if not url:
+        return ""
+    if re.fullmatch(r"[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+", url):
+        return f"https://api.github.com/repos/{url}/releases/latest"
+    if not url.startswith("https://"):
+        raise ValueError("Enter a GitHub repo (owner/repo) or an https:// URL.")
+    return url
+
+
+def _parse_version_tuple(ver: str) -> tuple[int, ...]:
+    nums = re.findall(r"\d+", ver or "")
+    if not nums:
+        return (0,)
+    parts = [int(n) for n in nums[:4]]
+    while len(parts) < 3:
+        parts.append(0)
+    return tuple(parts)
+
+
+class AppSettings:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._config = self._load()
+        self._last_auto_trim_ts = 0.0
+        self._last_auto_trim_job_id = ""
+        self._auto_trim_running = False
+
+    def _load(self) -> dict[str, Any]:
+        defaults = {"auto_ram_trim": False, "auto_ram_threshold": 85, "auto_ram_cooldown_sec": 300, "update_url": ""}
+        try:
+            if APP_CFG_PATH.exists():
+                raw = json.loads(APP_CFG_PATH.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    defaults["auto_ram_trim"] = bool(raw.get("auto_ram_trim", False))
+                    defaults["auto_ram_threshold"] = max(50, min(95, int(raw.get("auto_ram_threshold", 85))))
+                    defaults["auto_ram_cooldown_sec"] = max(60, min(3600, int(raw.get("auto_ram_cooldown_sec", 300))))
+                    defaults["update_url"] = str(raw.get("update_url", "")).strip()[:300]
+        except Exception:
+            pass
+        return defaults
+
+    def _save(self) -> None:
+        try:
+            CFG_DIR.mkdir(parents=True, exist_ok=True)
+            APP_CFG_PATH.write_text(json.dumps(self._config, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
+    def get(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                **self._config,
+                "platform": "windows",
+                "platform_meta": PLATFORM_META,
+                "autostart_enabled": is_self_autostart_enabled(),
+                "github_repo": _detect_git_github_repo(),
+                "app_version": APP_VERSION,
+                "app_version_label": APP_VERSION_LABEL,
+                "changelog": APP_CHANGELOG,
+                "last_auto_trim_ts": self._last_auto_trim_ts,
+                "last_auto_trim_job_id": self._last_auto_trim_job_id,
+                "auto_trim_running": self._auto_trim_running,
+            }
+
+    def update(self, body: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            if "auto_ram_trim" in body:
+                self._config["auto_ram_trim"] = bool(body["auto_ram_trim"])
+            if "auto_ram_threshold" in body:
+                try:
+                    self._config["auto_ram_threshold"] = max(50, min(95, int(body["auto_ram_threshold"])))
+                except (TypeError, ValueError):
+                    pass
+            if "update_url" in body:
+                self._config["update_url"] = _normalize_update_url(body["update_url"])
+            self._save()
+        return self.get()
+
+    def maybe_trigger_auto_ram_trim(self, used_pct: float) -> str:
+        with self._lock:
+            if not self._config["auto_ram_trim"] or used_pct < float(self._config["auto_ram_threshold"]):
+                return self._last_auto_trim_job_id
+            now = time.time()
+            if self._auto_trim_running or (now - self._last_auto_trim_ts < float(self._config["auto_ram_cooldown_sec"])):
+                return self._last_auto_trim_job_id
+            thr = int(self._config["auto_ram_threshold"])
+            job_id = create_job(f"Auto RAM Trim ({used_pct:.0f}% >= {thr}%)", "psapi!EmptyWorkingSet")
+            self._last_auto_trim_ts = now
+            self._last_auto_trim_job_id = job_id
+            self._auto_trim_running = True
+
+        def runner() -> None:
+            try:
+                execute_boost_job(job_id, "drop_caches")
+            finally:
+                with self._lock:
+                    self._auto_trim_running = False
+
+        threading.Thread(target=runner, daemon=True).start()
+        return job_id
+
+    def check_program_update(self) -> dict[str, Any]:
+        with self._lock:
+            url = self._config.get("update_url", "").strip()
+        gh_repo = _detect_git_github_repo()
+        if not url and gh_repo:
+            url = f"https://api.github.com/repos/{gh_repo}/releases/latest"
+        base = {
+            "current_version": APP_VERSION,
+            "current_label": APP_VERSION_LABEL,
+            "changelog": APP_CHANGELOG,
+            "update_url": url,
+            "github_repo": gh_repo,
+            "update_available": False,
+            "latest_version": APP_VERSION,
+            "latest_label": APP_VERSION_LABEL,
+            "notes": "",
+            "download_url": "",
+        }
+        if not url:
+            base["message"] = f"Bonjohr Optimizer {APP_VERSION_LABEL} is up to date (local build)."
+            return base
+        try:
+            data = None
+            gh_match = re.match(r"^https://api\.github\.com/repos/([A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+)/releases/latest/?$", url)
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": f"BonjohrOptimizer/{APP_VERSION}"})
+                with urllib.request.urlopen(req, timeout=8) as resp:
+                    data = json.loads(resp.read(64 * 1024).decode("utf-8", errors="replace"))
+            except Exception as http_exc:
+                if gh_match:
+                    rc, out, _ = run_cmd(["gh", "api", f"repos/{gh_match.group(1)}/releases/latest"], timeout=10)
+                    if rc == 0 and out:
+                        data = json.loads(out)
+                    else:
+                        raise http_exc
+                else:
+                    raise http_exc
+            latest = str(data.get("version") or data.get("tag_name") or "").strip()
+            latest_label = latest if latest.startswith("v") else f"v{latest}"
+            avail = _parse_version_tuple(latest) > _parse_version_tuple(APP_VERSION)
+            base["latest_version"] = latest.lstrip("v")
+            base["latest_label"] = latest_label
+            base["update_available"] = avail
+            base["message"] = f"Update available: {latest_label} (installed: {APP_VERSION_LABEL})" if avail else f"You are on the latest version ({APP_VERSION_LABEL})."
+            return base
+        except Exception as exc:
+            base["message"] = f"Could not check update URL: {exc}"
+            return base
+
+
+class DiscordRPC:
+    """Discord Rich Presence over Windows named pipe."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pipe = None
+        self._connected_client_id = ""
+        self._session_start = int(time.time())
+        self._current_view = "Overview"
+        self._last_state_text = ""
+        self._last_stats_push = 0.0
+        self._status = "Disabled"
+        self._config = self._load_config()
+
+    def _load_config(self) -> dict[str, Any]:
+        defaults = {"enabled": False, "client_id": DEFAULT_DISCORD_CLIENT_ID, "show_stats": True, "large_image": DEFAULT_DISCORD_ICON_URL}
+        try:
+            if DISCORD_CFG_PATH.exists():
+                raw = json.loads(DISCORD_CFG_PATH.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    defaults["enabled"] = bool(raw.get("enabled", False))
+                    defaults["client_id"] = str(raw.get("client_id", "")).strip() or DEFAULT_DISCORD_CLIENT_ID
+                    defaults["show_stats"] = bool(raw.get("show_stats", True))
+                    defaults["large_image"] = str(raw.get("large_image", "")).strip() or DEFAULT_DISCORD_ICON_URL
+        except Exception:
+            pass
+        return defaults
+
+    def _save_config(self) -> None:
+        try:
+            CFG_DIR.mkdir(parents=True, exist_ok=True)
+            DISCORD_CFG_PATH.write_text(json.dumps(self._config, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
+    @staticmethod
+    def _pack(op: int, payload: dict[str, Any]) -> bytes:
+        data = json.dumps(payload).encode("utf-8")
+        return struct.pack("<II", op, len(data)) + data
+
+    def _find_pipe(self) -> str | None:
+        if os.name != "nt":
+            return None
+        for i in range(10):
+            p = rf"\\.\pipe\discord-ipc-{i}"
+            try:
+                with open(p, "r+b", buffering=0):
+                    return p
+            except OSError:
+                continue
+        return None
+
+    def _close_locked(self) -> None:
+        if self._pipe:
+            try:
+                self._pipe.close()
+            except Exception:
+                pass
+            self._pipe = None
+            self._connected_client_id = ""
+
+    def _ensure_connected_locked(self) -> bool:
+        if not self._config.get("enabled"):
+            self._close_locked()
+            self._status = "Disabled"
+            return False
+        cid = self._config.get("client_id", "").strip()
+        if not cid.isdigit():
+            self._status = "Client ID required"
+            return False
+        if self._pipe and self._connected_client_id == cid:
+            return True
+        if os.name != "nt":
+            self._status = "Discord not running"
+            return False
+        for i in range(10):
+            p = rf"\\.\pipe\discord-ipc-{i}"
+            try:
+                fh = open(p, "r+b", buffering=0)
+                fh.write(self._pack(0, {"v": 1, "client_id": cid}))
+                fh.flush()
+                hdr = fh.read(8)
+                if len(hdr) == 8:
+                    _, ln = struct.unpack("<II", hdr)
+                    body = json.loads(fh.read(ln).decode("utf-8"))
+                    if body.get("evt") == "READY":
+                        self._pipe = fh
+                        self._connected_client_id = cid
+                        self._session_start = int(time.time())
+                        self._status = "Connected"
+                        return True
+                fh.close()
+            except Exception:
+                continue
+        self._status = "Discord not running"
+        return False
+
+    def _push_locked(self, force: bool = False) -> None:
+        if not self._ensure_connected_locked():
+            return
+        now = time.time()
+        if not force and now - self._last_stats_push < 12.0:
+            return
+        act: dict[str, Any] = {"details": self._current_view, "timestamps": {"start": self._session_start}}
+        if self._config.get("show_stats") and self._last_state_text:
+            act["state"] = self._last_state_text
+        if self._config.get("large_image"):
+            act["assets"] = {"large_image": self._config["large_image"], "large_text": "Bonjohr Optimizer"}
+        try:
+            self._pipe.write(self._pack(1, {"cmd": "SET_ACTIVITY", "args": {"pid": os.getpid(), "activity": act}, "nonce": uuid.uuid4().hex}))
+            self._pipe.flush()
+            hdr = self._pipe.read(8)
+            if len(hdr) == 8:
+                _, ln = struct.unpack("<II", hdr)
+                self._pipe.read(ln)
+            self._last_stats_push = now
+            self._status = "Connected"
+        except Exception:
+            self._close_locked()
+            self._status = "Discord disconnected"
+
+    def configure(self, enabled: bool, client_id: str, show_stats: bool, large_image: str) -> dict[str, Any]:
+        with self._lock:
+            self._config = {
+                "enabled": bool(enabled),
+                "client_id": re.sub(r"[^0-9]", "", str(client_id or "")),
+                "show_stats": bool(show_stats),
+                "large_image": str(large_image or "").strip()[:256],
+            }
+            self._save_config()
+            if self._config["enabled"]:
+                self._push_locked(force=True)
+            else:
+                self._close_locked()
+                self._status = "Disabled"
+            return self.status()
+
+    def set_view(self, label: str) -> dict[str, Any]:
+        with self._lock:
+            self._current_view = (label or "Overview")[:48]
+            if self._config.get("enabled"):
+                self._push_locked(force=True)
+            return self.status()
+
+    def update_stats(self, cpu_pct: float, ram_pct: float) -> None:
+        with self._lock:
+            if not self._config.get("enabled"):
+                return
+            if self._config.get("show_stats"):
+                self._last_state_text = f"CPU {cpu_pct:.0f}% · RAM {ram_pct:.0f}%"
+                self._push_locked(force=False)
+
+    def status(self) -> dict[str, Any]:
+        return {**self._config, "status": self._status, "discord_found": self._find_pipe() is not None}
+
+    def close(self) -> None:
+        with self._lock:
+            self._close_locked()
+
+
+_app_settings = AppSettings()
+_discord_rpc = DiscordRPC()
+
+
+# Native Windows window controls for frameless --app mode
+_drag_lock = threading.Lock()
+_drag_state: dict[str, Any] | None = None
+
+
+def _find_win_hwnd() -> int:
+    if os.name != "nt":
+        return 0
+    return int(ctypes.windll.user32.FindWindowW(None, "Bonjohr Optimizer") or 0)
+
+
+def window_control(action: str, mode: str = "move") -> tuple[bool, str]:
+    global _drag_state
+    if os.name != "nt":
+        return False, "Windows only"
+    u32 = ctypes.windll.user32
+    hwnd = _find_win_hwnd()
+    if not hwnd:
+        return False, "Window not found"
+    if action == "minimize":
+        u32.ShowWindow(hwnd, 6)  # SW_MINIMIZE
+        return True, "ok"
+    if action == "toggle_maximize":
+        is_max = bool(u32.IsZoomed(hwnd))
+        u32.ShowWindow(hwnd, 9 if is_max else 3)  # SW_RESTORE / SW_MAXIMIZE
+        return True, "ok"
+    if action == "drag_start":
+        pt = ctypes.wintypes.POINT()
+        rect = ctypes.wintypes.RECT()
+        u32.GetCursorPos(ctypes.byref(pt))
+        u32.GetWindowRect(hwnd, ctypes.byref(rect))
+        with _drag_lock:
+            _drag_state = {"hwnd": hwnd, "mode": mode, "px": pt.x, "py": pt.y, "wx": rect.left, "wy": rect.top, "ww": rect.right - rect.left, "wh": rect.bottom - rect.top}
+        return True, "ok"
+    if action == "drag_step":
+        with _drag_lock:
+            st = _drag_state
+            if not st:
+                return False, "No drag"
+            pt = ctypes.wintypes.POINT()
+            u32.GetCursorPos(ctypes.byref(pt))
+            dx, dy = pt.x - st["px"], pt.y - st["py"]
+            if st["mode"] == "resize_br":
+                u32.MoveWindow(st["hwnd"], st["wx"], st["wy"], max(780, st["ww"] + dx), max(520, st["wh"] + dy), True)
+            else:
+                u32.MoveWindow(st["hwnd"], st["wx"] + dx, st["wy"] + dy, st["ww"], st["wh"], True)
+        return True, "ok"
+    if action == "drag_end":
+        with _drag_lock:
+            _drag_state = None
+        return True, "ok"
+    return False, "Unknown action"
+
+
+class BonjohrWinHandler(BaseHTTPRequestHandler):
+    server_version = f"BonjohrOptimizer-Win/{APP_VERSION_LABEL.lstrip('v')}"
+
+    def log_message(self, fmt: str, *args: Any) -> None:
+        return
+
+    def send_json(self, payload: Any, status: int = 200) -> None:
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def check_token(self) -> bool:
+        token = self.headers.get("X-Bonjohr-Token", "")
+        if not token:
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            token = qs.get("token", [""])[0]
+        return secrets.compare_digest(token, AUTH_TOKEN)
+
+    def read_json_body(self) -> dict[str, Any] | None:
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if length < 0 or length > 64 * 1024:
+                return None
+            data = json.loads((self.rfile.read(length) if length else b"{}").decode("utf-8"))
+            return data if isinstance(data, dict) else None
+        except Exception:
+            return None
+
+    def serve_static(self, rel_path: str) -> None:
+        if not rel_path or rel_path == "/":
+            rel_path = "/index.html"
+        target = (WEB_DIR / rel_path.lstrip("/")).resolve()
+        if WEB_DIR not in target.parents and target != WEB_DIR:
+            self.send_error(HTTPStatus.FORBIDDEN)
+            return
+        if not target.is_file():
+            self.send_error(HTTPStatus.NOT_FOUND)
+            return
+        ctype, _ = mimetypes.guess_type(str(target))
+        content = target.read_bytes()
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", f"{ctype or 'application/octet-stream'}; charset=utf-8" if (ctype or "").startswith(("text/", "application/javascript", "image/svg")) else (ctype or "application/octet-stream"))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(content)))
+        self.end_headers()
+        self.wfile.write(content)
+
+    def do_GET(self) -> None:
+        path = urllib.parse.urlparse(self.path).path
+        if not path.startswith("/api/"):
+            self.serve_static(path)
+            return
+        if not self.check_token():
+            self.send_json({"error": "Forbidden"}, status=403)
+            return
+        if path == "/api/stats":
+            stats = get_stats()
+            _discord_rpc.update_stats(stats["cpu_pct"], stats["memory"]["used_pct"])
+            stats["auto_trim_job_id"] = _app_settings.maybe_trigger_auto_ram_trim(stats["memory"]["used_pct"])
+            stats["auto_trim_ts"] = _app_settings.get()["last_auto_trim_ts"]
+            self.send_json(stats)
+        elif path == "/api/processes":
+            self.send_json(get_task_manager())
+        elif path == "/api/discord/status":
+            self.send_json(_discord_rpc.status())
+        elif path == "/api/startup":
+            self.send_json({"items": list_startup_apps(), "self_enabled": is_self_autostart_enabled()})
+        elif path == "/api/startup/available":
+            self.send_json({"apps": []})
+        elif path == "/api/settings/app":
+            self.send_json(_app_settings.get())
+        elif path == "/api/app/update-check":
+            self.send_json(_app_settings.check_program_update())
+        elif path == "/api/health":
+            self.send_json(get_health())
+        elif path == "/api/cleanup/scan":
+            self.send_json({"items": scan_cleanup()})
+        elif path == "/api/apps":
+            self.send_json(list_installed_apps())
+        elif path == "/api/updates/check":
+            self.send_json(check_updates())
+        elif path == "/api/tweaks":
+            h = get_health()
+            self.send_json({"active_profile": get_active_power_profile(), "profiles": ALLOWED_POWER_PROFILES, "secure_boot": h["secure_boot"], "ublue_mok_enrolled": True, "swappiness": "N/A", "dirty_ratio": "N/A", "vfs_cache_pressure": "N/A", "thp": "Windows"})
+        elif path.startswith("/api/jobs/"):
+            job_id = path.split("/api/jobs/", 1)[1]
+            with _jobs_lock:
+                job = _jobs.get(job_id)
+                self.send_json(dict(job)) if job else self.send_json({"error": "Job not found"}, status=404)
+        else:
+            self.send_json({"error": "Not found"}, status=404)
+
+    def do_POST(self) -> None:
+        path = urllib.parse.urlparse(self.path).path
+        if not self.check_token():
+            self.send_json({"error": "Forbidden"}, status=403)
+            return
+        body = self.read_json_body()
+        if body is None:
+            self.send_json({"error": "Invalid JSON body"}, status=400)
+            return
+
+        if path == "/api/cleanup/run":
+            targets = body.get("targets", [])
+            clean = [t for t in targets if isinstance(t, str) and t in ALLOWED_CLEANUP_TARGETS]
+            if not clean or len(clean) != len(targets):
+                self.send_json({"error": "Invalid cleanup target."}, status=400)
+                return
+            job_id = create_job("Temp & Cache Cleanup", f"clean {', '.join(clean)}")
+            threading.Thread(target=execute_cleanup_job, args=(job_id, clean), daemon=True).start()
+            self.send_json({"job_id": job_id})
+        elif path == "/api/apps/remove":
+            mgr = body.get("manager", "")
+            app_id = str(body.get("id", ""))
+            if mgr not in ("flatpak", "brew") or not re.fullmatch(r"[A-Za-z0-9._+\-@/: ]+", app_id):
+                self.send_json({"error": "Invalid package identifier."}, status=400)
+                return
+            job_id = create_job(f"Uninstall {app_id}", f"{'winget uninstall' if mgr == 'flatpak' else 'choco uninstall'} {app_id}")
+            threading.Thread(target=execute_app_remove_job, args=(job_id, mgr, app_id), daemon=True).start()
+            self.send_json({"job_id": job_id})
+        elif path == "/api/updates/run":
+            target = body.get("target", "")
+            if target not in ("flatpak", "brew", "system"):
+                self.send_json({"error": "Invalid update target."}, status=400)
+                return
+            titles = {"flatpak": "Update Winget Apps", "brew": "Update Chocolatey", "system": "Windows Update"}
+            cmds = {"flatpak": "winget upgrade --all", "brew": "choco upgrade all -y", "system": "ms-settings:windowsupdate"}
+            job_id = create_job(titles[target], cmds[target])
+            threading.Thread(target=execute_update_job, args=(job_id, target), daemon=True).start()
+            self.send_json({"job_id": job_id})
+        elif path == "/api/tweaks/power-profile":
+            profile = str(body.get("profile", "")).lower()
+            if profile not in {p["id"] for p in ALLOWED_POWER_PROFILES}:
+                self.send_json({"error": "Profile not allowed."}, status=400)
+                return
+            job_id = create_job("Switch Power Plan", f"powercfg /setactive {profile}")
+            def run_pwr() -> None:
+                rc = run_cmd_streaming(job_id, ["powercfg", "/setactive", profile], timeout=20)
+                with _cache_lock:
+                    _static_cache.pop("power_profile", None)
+                finish_job(job_id, "done" if rc == 0 else "error")
+            threading.Thread(target=run_pwr, daemon=True).start()
+            self.send_json({"job_id": job_id})
+        elif path == "/api/boost/action":
+            action = body.get("action", "")
+            if action not in ("drop_caches", "flush_dns", "fstrim"):
+                self.send_json({"error": "Invalid boost action."}, status=400)
+                return
+            titles = {"drop_caches": "Trim RAM Working Sets", "flush_dns": "Flush DNS Cache", "fstrim": "SSD ReTrim"}
+            cmds = {"drop_caches": PLATFORM_META["trim_cmd"], "flush_dns": PLATFORM_META["flush_cmd"], "fstrim": PLATFORM_META["fstrim_cmd"]}
+            job_id = create_job(titles[action], cmds[action])
+            threading.Thread(target=execute_boost_job, args=(job_id, action), daemon=True).start()
+            self.send_json({"job_id": job_id})
+        elif path == "/api/settings/app":
+            try:
+                self.send_json(_app_settings.update(body))
+            except ValueError as exc:
+                self.send_json({"error": str(exc)}, status=400)
+        elif path == "/api/settings/autostart":
+            state = set_self_autostart(bool(body.get("enabled", False)))
+            self.send_json({"ok": True, "enabled": state})
+        elif path == "/api/startup/toggle":
+            ok = toggle_startup_app(str(body.get("file", "")), bool(body.get("enabled", False)))
+            self.send_json({"ok": ok, "self_enabled": is_self_autostart_enabled()}, status=200 if ok else 404)
+        elif path == "/api/startup/remove":
+            ok = remove_startup_app(str(body.get("file", "")))
+            self.send_json({"ok": ok, "self_enabled": is_self_autostart_enabled()}, status=200 if ok else 404)
+        elif path == "/api/window/minimize":
+            ok, msg = window_control("minimize")
+            self.send_json({"ok": ok, "message": msg}, status=200 if ok else 400)
+        elif path == "/api/window/toggle-maximize":
+            ok, msg = window_control("toggle_maximize")
+            self.send_json({"ok": ok, "message": msg}, status=200 if ok else 400)
+        elif path == "/api/window/drag-start":
+            ok, msg = window_control("drag_start", str(body.get("mode", "move")))
+            self.send_json({"ok": ok, "message": msg}, status=200 if ok else 400)
+        elif path == "/api/window/drag-step":
+            ok, msg = window_control("drag_step")
+            self.send_json({"ok": ok, "message": msg}, status=200 if ok else 400)
+        elif path == "/api/window/drag-end":
+            window_control("drag_end")
+            self.send_json({"ok": True})
+        elif path == "/api/discord/config":
+            self.send_json(_discord_rpc.configure(bool(body.get("enabled", False)), str(body.get("client_id", "")), bool(body.get("show_stats", True)), str(body.get("large_image", ""))))
+        elif path == "/api/discord/activity":
+            self.send_json(_discord_rpc.set_view(str(body.get("label", "Overview"))))
+        elif path == "/api/shutdown":
+            _discord_rpc.close()
+            self.send_json({"ok": True})
+            threading.Thread(target=self.server.shutdown, daemon=True).start()
+        else:
+            self.send_json({"error": "Not found"}, status=404)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Bonjohr Optimizer Windows server")
+    parser.add_argument("--port", type=int, default=0)
+    args = parser.parse_args()
+    read_cpu_pct()
+    threading.Thread(target=lambda: _discord_rpc.set_view("Overview"), daemon=True).start()
+    server = ThreadingHTTPServer(("127.0.0.1", args.port), BonjohrWinHandler)
+    print(f"READY {server.server_address[1]} {AUTH_TOKEN}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        _discord_rpc.close()
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

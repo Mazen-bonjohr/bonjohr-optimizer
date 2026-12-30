@@ -31,13 +31,14 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = (BASE_DIR / "web").resolve()
 AUTH_TOKEN = secrets.token_urlsafe(24)
 
-APP_VERSION = "1.1.0"
-APP_VERSION_LABEL = "v1.1"
+APP_VERSION = "1.2.0"
+APP_VERSION_LABEL = "v1.2"
 APP_CHANGELOG = [
+    "Added synced Windows edition (app_win.py, launch.bat, sync.bat) sharing the exact same UI",
     "Added Startup Apps manager (enable, disable, add, and remove login apps)",
-    "Flatpak and Homebrew updates now run directly in-app with Activity Log output (no confirmation popup, no Konsole)",
-    "Added optional Browser Cookies cleaner in Temp Cleanup",
-    "Added Program Updates section, Start on Login toggle, and Auto RAM Trim (% threshold) in Settings",
+    "Direct in-app updates with Activity Log output (no confirmation popup, no Konsole)",
+    "Added Task Manager with live per-process CPU, RAM, GPU %, and VRAM tracking",
+    "Added Program Updates & GitHub linking, Start on Login / Start with Windows, and Auto RAM Trim (%)",
 ]
 
 APP_CFG_PATH = HOME / ".config" / "bonjohr-optimizer" / "settings.json"
@@ -1728,6 +1729,7 @@ class AppSettings:
         with self._lock:
             return {
                 **self._config,
+                "platform": "linux",
                 "autostart_enabled": is_self_autostart_enabled(),
                 "github_repo": _detect_git_github_repo(),
                 "app_version": APP_VERSION,

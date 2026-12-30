@@ -1,14 +1,24 @@
-# Bonjohr Optimizer (Bazzite Edition · v1.1)
+# Bonjohr Optimizer (Bazzite & Windows Edition · v1.2)
 
-A lightweight, **zero-dependency** (Python 3 stdlib + HTML/CSS/JS) desktop optimizer built natively for **Bazzite (Fedora Atomic)** — inspired by Windows system optimizers, without unsafe registry/system hacks.
+A lightweight, **zero-dependency** (Python 3 stdlib + shared HTML/CSS/JS UI) desktop optimizer that runs on **both Bazzite (Linux) and Windows**, synced through the same GitHub repository.
 
-## Launch
+## Launch on Bazzite (Linux)
 
 - From your **KDE Application Menu**: search **Bonjohr Optimizer**
 - Or from a terminal:
   ```bash
   /var/home/mazen/Projects/bonjohr-optimizer/launch.sh
   ```
+
+## Launch & Sync on Windows
+
+1. Install **Python 3** (e.g. `winget install Python.Python.3.12`) and **Git**.
+2. Clone this repo once on Windows:
+   ```bat
+   git clone https://github.com/Mazen-bonjohr/bonjohr-optimizer.git
+   ```
+3. Double-click **`launch.bat`** to start Bonjohr Optimizer (uses `app_win.py` + the shared `web/` UI in a sleek Edge/Chrome app window with no console window).
+4. Double-click **`sync.bat`** anytime to pull the latest updates from GitHub (`git pull`).
 
 ## Features
 
