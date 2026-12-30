@@ -1,0 +1,890 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bonjohr Optimizer</title>
+  <link rel="icon" href="/favicon.png" type="image/png" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Custom Spotify-style integrated titlebar -->
+  <header class="titlebar" id="titlebar">
+    <div class="tb-brand">
+      <img src="/icon.png" alt="Bonjohr Optimizer" width="18" height="18" class="tb-icon" />
+      <span>Bonjohr Optimizer</span>
+    </div>
+    <div class="tb-drag" id="tbDrag" title="Drag to move · Double-click to maximize"></div>
+    <div class="tb-controls">
+      <button class="tb-btn" id="winMin" title="Minimize" aria-label="Minimize">
+        <svg viewBox="0 0 12 12" width="11" height="11"><path d="M2 6h8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+      </button>
+      <button class="tb-btn" id="winMax" title="Maximize" aria-label="Maximize">
+        <svg viewBox="0 0 12 12" width="10" height="10"><rect x="1.8" y="1.8" width="8.4" height="8.4" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>
+      </button>
+      <button class="tb-btn close" id="winClose" title="Close" aria-label="Close">
+        <svg viewBox="0 0 12 12" width="11" height="11"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <img src="/icon.png" alt="" width="34" height="34" class="brand-icon-img" />
+        </div>
+        <div>
+          <div class="brand-name">BONJOHR <span>OPT</span></div>
+          <div class="brand-sub">Bazzite Optimizer · <span id="brandVersion">v1.3</span></div>
+        </div>
+      </div>
+
+      <nav class="nav">
+        <button class="nav-item active" data-view="overview">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.8"/><rect x="14" y="3" width="7" height="7" rx="1.8"/><rect x="3" y="14" width="7" height="7" rx="1.8"/><rect x="14" y="14" width="7" height="7" rx="1.8"/></svg>
+          </span> Overview
+        </button>
+        <button class="nav-item" data-view="taskmanager">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>
+          </span> Task Manager
+        </button>
+        <button class="nav-item" data-view="boost">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/></svg>
+          </span> Boost &amp; RAM
+        </button>
+        <button class="nav-item" data-view="storage">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></svg>
+          </span> Storage &amp; Tools
+        </button>
+        <button class="nav-item" data-view="apps">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8l-9-5-9 5 9 5 9-5z"/><path d="M3 8v8l9 5 9-5V8"/><path d="M12 13v8"/></svg>
+          </span> App Remove
+        </button>
+        <button class="nav-item" data-view="updates">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+          </span> App Update
+        </button>
+        <button class="nav-item" data-view="startup">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></svg>
+          </span> Startup Apps
+        </button>
+        <button class="nav-item" data-view="tweaks">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="6" x2="20" y2="6"/><circle cx="9" cy="6" r="2"/><line x1="4" y1="12" x2="20" y2="12"/><circle cx="15" cy="12" r="2"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="11" cy="18" r="2"/></svg>
+          </span> Tweaks &amp; Health
+        </button>
+        <button class="nav-item" data-view="settings">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          </span> Settings
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <button class="btn-ghost-sm icon-btn" id="btnToggleConsole">
+          <span class="activity-dot" id="activityDot" aria-hidden="true"></span>
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+          Activity Log
+        </button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <h1 id="viewTitle">Overview</h1>
+          <p class="subtitle" id="viewSubtitle">Live Bazzite performance &amp; health telemetry</p>
+        </div>
+        <div class="topbar-badges">
+          <span class="badge" id="badgeSb">Secure Boot: —</span>
+          <span class="badge live-dot"><i></i>Live</span>
+        </div>
+      </header>
+
+      <!-- OVERVIEW -->
+      <section class="view active" id="view-overview">
+        <div class="grid-4" id="overviewStatsGrid">
+          <div class="card stat-card" data-stat-card="cpu">
+            <div class="stat-label">CPU Usage</div>
+            <div class="stat-line-wrap">
+              <div class="stat-value" id="statCpu">—%</div>
+              <div class="progress"><div class="progress-bar cyan" id="barCpu" style="width:0%"></div></div>
+            </div>
+            <div class="gauge-wrap" id="gaugeCpu"></div>
+            <div class="stat-meta" id="metaCpu">Load: —</div>
+          </div>
+          <div class="card stat-card" data-stat-card="ram">
+            <div class="stat-label">Memory (RAM)</div>
+            <div class="stat-line-wrap">
+              <div class="stat-value" id="statRam">—%</div>
+              <div class="progress"><div class="progress-bar emerald" id="barRam" style="width:0%"></div></div>
+            </div>
+            <div class="gauge-wrap" id="gaugeRam"></div>
+            <div class="stat-meta" id="metaRam">— / —</div>
+          </div>
+          <div class="card stat-card" data-stat-card="gpu">
+            <div class="stat-label">GPU Usage</div>
+            <div class="stat-line-wrap">
+              <div class="stat-value" id="statGpu">—%</div>
+              <div class="progress"><div class="progress-bar amber" id="barGpu" style="width:0%"></div></div>
+            </div>
+            <div class="gauge-wrap" id="gaugeGpu"></div>
+            <div class="stat-meta" id="metaGpu">Detecting NVIDIA…</div>
+          </div>
+          <div class="card stat-card" data-stat-card="disk">
+            <div class="stat-head-row">
+              <div class="stat-label" id="diskLabel">Storage</div>
+              <select class="disk-select" id="diskSelect" aria-label="Select storage drive"></select>
+            </div>
+            <div class="stat-line-wrap">
+              <div class="stat-value" id="statDisk">—%</div>
+              <div class="progress"><div class="progress-bar violet" id="barDisk" style="width:0%"></div></div>
+            </div>
+            <div class="gauge-wrap" id="gaugeDisk"></div>
+            <div class="stat-meta" id="metaDisk">— free</div>
+          </div>
+        </div>
+
+        <div class="grid-2" id="overviewMidGrid">
+          <div class="card">
+            <div class="card-head">
+              <h2>GPU Telemetry</h2>
+              <span class="chip" id="gpuDriverChip">Driver —</span>
+            </div>
+            <div class="kv-grid" id="gpuDetails">
+              <div class="kv"><span>Model</span><strong id="gpuName">—</strong></div>
+              <div class="kv"><span>Temperature</span><strong id="gpuTemp">—</strong></div>
+              <div class="kv"><span>VRAM Used</span><strong id="gpuVram">—</strong></div>
+              <div class="kv"><span>Power Draw</span><strong id="gpuPower">—</strong></div>
+              <div class="kv"><span>System Uptime</span><strong id="sysUptime">—</strong></div>
+              <div class="kv"><span>Hostname</span><strong id="sysHost">—</strong></div>
+            </div>
+          </div>
+
+          <div class="card" id="quickActionsCard">
+            <div class="card-head">
+              <h2>Quick Actions</h2>
+              <span class="chip emerald-chip">Bazzite Safe</span>
+            </div>
+            <div class="quick-grid">
+              <button class="quick-btn" data-nav="boost">
+                <div class="quick-head">
+                  <span class="quick-ico cyan-bg"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/></svg></span>
+                  <strong>Memory Trim &amp; Boost</strong>
+                </div>
+                <span>Drop disk cache, flush DNS, TRIM SSD</span>
+              </button>
+              <button class="quick-btn" data-nav="storage">
+                <div class="quick-head">
+                  <span class="quick-ico emerald-bg"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M6 6l1 14a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-14"/></svg></span>
+                  <strong>Storage &amp; Cleanup</strong>
+                </div>
+                <span>Temp cache, Downloads, duplicates &amp; leftovers</span>
+              </button>
+              <button class="quick-btn" data-nav="updates">
+                <div class="quick-head">
+                  <span class="quick-ico violet-bg"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg></span>
+                  <strong>App Update</strong>
+                </div>
+                <span>Update installed apps one by one</span>
+              </button>
+              <button class="quick-btn" data-nav="apps">
+                <div class="quick-head">
+                  <span class="quick-ico amber-bg"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8l-9-5-9 5 9 5 9-5z"/><path d="M3 8v8l9 5 9-5V8"/><path d="M12 13v8"/></svg></span>
+                  <strong>Remove Apps</strong>
+                </div>
+                <span>Uninstall Flatpak or Homebrew packages</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card" id="topProcsCard">
+          <div class="card-head">
+            <div class="head-with-tabs">
+              <h2>Top Resource Consumers</h2>
+              <div class="tab-group mini-tabs" id="overviewSortTabs">
+                <button class="tab active" data-ov-sort="ram">RAM</button>
+                <button class="tab" data-ov-sort="cpu">CPU</button>
+                <button class="tab" data-ov-sort="gpu">GPU</button>
+              </div>
+            </div>
+            <button class="btn-ghost-sm" data-nav="taskmanager">Open Task Manager</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>App</th><th>CPU %</th><th>GPU %</th><th>RAM</th><th>VRAM</th></tr>
+              </thead>
+              <tbody id="procBody">
+                <tr><td colspan="5" class="muted">Loading…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TASK MANAGER -->
+      <section class="view" id="view-taskmanager">
+        <div class="grid-4 tm-summary">
+          <div class="card tm-stat">
+            <span class="stat-label" id="tmTotalLabel">Running Apps</span>
+            <strong id="tmTotalProcs">—</strong>
+          </div>
+          <div class="card tm-stat">
+            <span class="stat-label">Active GPU Apps</span>
+            <strong id="tmGpuProcs">—</strong>
+          </div>
+          <div class="card tm-stat">
+            <span class="stat-label">GPU Usage</span>
+            <strong id="tmGpuUtil">—</strong>
+          </div>
+          <div class="card tm-stat">
+            <span class="stat-label">VRAM Used</span>
+            <strong id="tmVram">—</strong>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div class="tab-group mini-tabs" id="tmFilterTabs">
+              <button class="tab active" data-tm-filter="apps">Apps</button>
+              <button class="tab" data-tm-filter="gpu">GPU Apps</button>
+              <button class="tab" data-tm-filter="all">All Processes</button>
+            </div>
+            <div class="btn-row">
+              <input type="search" class="search-input" id="tmSearch" placeholder="Filter by app or PID…" />
+              <button class="btn-secondary" id="btnTmPause">Pause</button>
+              <button class="btn-secondary" id="btnTmRefresh">Refresh</button>
+            </div>
+          </div>
+          <div class="table-wrap tm-table-wrap">
+            <table class="tm-table">
+              <thead>
+                <tr>
+                  <th class="sortable" data-tm-sort="pid" id="tmColFirst" style="display:none">PID</th>
+                  <th class="sortable" data-tm-sort="name" id="tmColName">App</th>
+                  <th class="sortable active-sort desc" data-tm-sort="cpu_pct">CPU %</th>
+                  <th class="sortable" data-tm-sort="gpu_pct">GPU %</th>
+                  <th class="sortable" data-tm-sort="rss_mb">RAM</th>
+                  <th class="sortable" data-tm-sort="vram_mb">VRAM</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="tmBody">
+                <tr><td colspan="7" class="muted">Loading apps…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- BOOST & RAM -->
+      <section class="view" id="view-boost">
+        <div class="card gm-card">
+          <div class="card-head">
+            <div>
+              <h2>One-Click Game Mode Boost</h2>
+              <p class="hint no-margin">Apply gaming tuning, trim RAM, optimize internet &amp; optionally close heavy background apps.</p>
+            </div>
+            <button class="btn-primary" id="btnRunGameMode">Activate Game Mode</button>
+          </div>
+          <div class="gm-options">
+            <label class="gm-check"><input type="checkbox" id="gmPower" checked /><span>Gaming Performance Profile</span></label>
+            <label class="gm-check"><input type="checkbox" id="gmRam" checked /><span>Trim RAM Cache</span></label>
+            <label class="gm-check"><input type="checkbox" id="gmDns" checked /><span>Flush DNS &amp; Optimize Internet</span></label>
+          </div>
+          <div class="gm-apps-wrap" id="gmAppsWrap">
+            <div class="muted" style="font-size:12px">Optional — close background apps before gaming:</div>
+            <div class="gm-apps-list" id="gmAppsList"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Optimize Internet &amp; DNS</h2>
+              <p class="hint no-margin">Flush stale DNS caches, compare latency, or switch to fast public DNS.</p>
+            </div>
+            <div class="btn-row">
+              <span class="chip" id="dnsConnChip">DNS: —</span>
+              <button class="btn-primary" id="btnOptimizeInternet">Optimize Internet</button>
+            </div>
+          </div>
+          <div class="dns-grid">
+            <button class="choice-card dns-card" data-dns-preset="cloudflare">
+              <strong>Cloudflare (1.1.1.1)</strong>
+              <span id="dnsCfPing">Checking latency…</span>
+            </button>
+            <button class="choice-card dns-card" data-dns-preset="google">
+              <strong>Google (8.8.8.8)</strong>
+              <span id="dnsGgPing">Checking latency…</span>
+            </button>
+            <button class="choice-card dns-card" data-dns-preset="auto">
+              <strong>Automatic (ISP / Router)</strong>
+              <span>Use default router DNS</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Live Memory Breakdown</h2>
+            <span class="chip" id="ramTotalChip">— Total</span>
+          </div>
+          <div class="mem-stack" aria-label="Memory usage breakdown">
+            <div class="mem-seg active-seg" id="segUsed" style="width:0%"></div>
+            <div class="mem-seg cache-seg" id="segCache" style="width:0%"></div>
+            <div class="mem-seg free-seg" id="segFree" style="width:100%"></div>
+          </div>
+          <div class="legend-row">
+            <span><i class="dot emerald-dot"></i> Active Used: <strong id="memUsedLbl">—</strong></span>
+            <span><i class="dot cyan-dot"></i> Disk Cache / Buffers: <strong id="memCacheLbl">—</strong></span>
+            <span><i class="dot slate-dot"></i> Available: <strong id="memAvailLbl">—</strong></span>
+            <span><i class="dot amber-dot"></i> Swap Used: <strong id="memSwapLbl">—</strong></span>
+          </div>
+          <p class="hint">
+            Linux automatically uses free RAM as disk cache and releases it instantly when apps or games need memory.
+            Dropping page cache only clears cached reads — it won't magically add FPS, though it can tidy up reported RAM usage.
+          </p>
+        </div>
+
+        <div class="grid-3">
+          <div class="card action-card">
+            <div class="action-icon cyan-bg">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="6" width="16" height="12" rx="2"/><path d="M8 6V4M12 6V4M16 6V4M8 20v-2M12 20v-2M16 20v-2"/></svg>
+            </div>
+            <h3>Trim Page Cache</h3>
+            <p>Flushes dirty filesystem buffers and drops reclaimable Linux page cache, dentries, and inodes.</p>
+            <div class="tag-row"><span class="chip">Requires admin prompt</span></div>
+            <button class="btn-primary" data-boost="drop_caches">Trim Cache Now</button>
+          </div>
+
+          <div class="card action-card">
+            <div class="action-icon emerald-bg">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a15 15 0 0 1 0 18"/><path d="M12 3a15 15 0 0 0 0 18"/></svg>
+            </div>
+            <h3>Flush DNS Cache</h3>
+            <p>Clears systemd-resolved local DNS entries to fix stale routes or slow lookups after network changes.</p>
+            <div class="tag-row"><span class="chip">Safe</span></div>
+            <button class="btn-primary" data-boost="flush_dns">Flush DNS</button>
+          </div>
+
+          <div class="card action-card">
+            <div class="action-icon violet-bg">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><line x1="7" y1="15" x2="7.01" y2="15"/><line x1="11" y1="15" x2="11.01" y2="15"/><line x1="3" y1="11" x2="21" y2="11"/></svg>
+            </div>
+            <h3>SSD TRIM (fstrim)</h3>
+            <p>Tells your SSDs which unused blocks can be wiped internally to keep write speeds healthy.</p>
+            <div class="tag-row"><span class="chip">Requires admin prompt</span></div>
+            <button class="btn-primary" data-boost="fstrim">Run fstrim</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- STORAGE & TOOLS (includes Temp Cleanup) -->
+      <section class="view" id="view-storage">
+        <div class="card">
+          <div class="card-head">
+            <div class="tab-group" id="storageTabs">
+              <button class="tab active" data-st-tab="cleanup">Temp Cleanup</button>
+              <button class="tab" data-st-tab="downloads">Downloads &amp; Duplicates</button>
+              <button class="tab" data-st-tab="orphans">Orphan Leftovers</button>
+            </div>
+          </div>
+
+          <div class="st-panel active" id="st-cleanup">
+            <div class="card-head compact">
+              <div>
+                <h2>Safe Cache &amp; Temp Scanner</h2>
+                <p class="hint no-margin" id="cleanupHint">Only clears safe user temp folders &amp; caches. Never touches system files.</p>
+              </div>
+              <div class="btn-row">
+                <button class="btn-secondary" id="btnScanCleanup">Rescan</button>
+                <button class="btn-primary" id="btnRunCleanup">Clean Selected</button>
+              </div>
+            </div>
+            <div class="cleanup-list" id="cleanupList">
+              <div class="muted">Click Rescan to check reclaimable space…</div>
+            </div>
+          </div>
+
+          <div class="st-panel" id="st-downloads">
+            <div class="card-head compact">
+              <span class="chip" id="dlSummaryChip">Not scanned yet</span>
+              <div class="btn-row">
+                <button class="btn-secondary" id="btnSelectAllDownloads">Select All</button>
+                <button class="btn-secondary" id="btnScanDownloads">Scan Downloads</button>
+                <button class="btn-danger" id="btnDeleteDlSelected" style="padding:8px 13px">Move Selected to Trash</button>
+              </div>
+            </div>
+            <h3 style="margin:10px 0 8px">Old Installers &amp; Archives</h3>
+            <div class="picker-list st-list" id="dlInstallers"><div class="muted">Click "Scan Downloads" to inspect.</div></div>
+            <h3 style="margin:14px 0 8px">Exact Duplicate Files (SHA-256)</h3>
+            <div class="picker-list st-list" id="dlDuplicates"><div class="muted">No scan run yet.</div></div>
+          </div>
+
+          <div class="st-panel" id="st-orphans">
+            <div class="card-head compact">
+              <span class="chip" id="orphanSummaryChip">Not scanned yet</span>
+              <div class="btn-row">
+                <button class="btn-secondary" id="btnSelectAllOrphans">Select All</button>
+                <button class="btn-secondary" id="btnScanOrphans">Scan Orphan Leftovers</button>
+                <button class="btn-danger" id="btnDeleteOrphans" style="padding:8px 13px">Delete Selected</button>
+              </div>
+            </div>
+            <p class="hint no-margin" style="margin-bottom:10px">Finds leftover app data folders from apps that are no longer installed (skips Chrome &amp; Bonjohr).</p>
+            <div class="picker-list st-list" id="orphanList"><div class="muted">Click "Scan Orphan Leftovers" to inspect.</div></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- APP REMOVE -->
+      <section class="view" id="view-apps">
+        <div class="card">
+          <div class="card-head">
+            <div class="tab-group">
+              <button class="tab active" data-app-tab="flatpak">Flatpak Apps <span id="countFlatpak">0</span></button>
+              <button class="tab" data-app-tab="brew">Homebrew Formulae <span id="countBrew">0</span></button>
+            </div>
+            <div class="btn-row">
+              <input type="search" class="search-input" id="appSearch" placeholder="Search apps or package IDs…" />
+              <button class="btn-secondary" id="btnRefreshApps">Refresh</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="apps-table">
+              <thead>
+                <tr>
+                  <th style="width:30%">Name</th>
+                  <th style="width:34%">Identifier</th>
+                  <th style="width:14%">Version</th>
+                  <th style="width:10%">Source</th>
+                  <th style="width:12%;text-align:right">Action</th>
+                </tr>
+              </thead>
+              <tbody id="appsBody">
+                <tr><td colspan="5" class="muted">Loading installed packages…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- APP UPDATE -->
+      <section class="view" id="view-updates">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>App Updates</h2>
+              <p class="hint no-margin">Choose individual apps to update (live logs go to Activity Log).</p>
+            </div>
+            <div class="btn-row">
+              <span class="chip" id="updTotalChip">Not checked yet</span>
+              <input type="search" class="search-input" id="updSearch" placeholder="Search updates…" />
+              <button class="btn-secondary" id="btnCheckUpdates">Check Updates</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="apps-table">
+              <thead>
+                <tr>
+                  <th style="width:28%">App</th>
+                  <th style="width:28%">Identifier</th>
+                  <th style="width:15%">Current</th>
+                  <th style="width:15%">Available</th>
+                  <th style="width:14%;text-align:right">Action</th>
+                </tr>
+              </thead>
+              <tbody id="updTableBody">
+                <tr><td colspan="5" class="muted">Click "Check Updates" to scan available app updates.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- STARTUP APPS -->
+      <section class="view" id="view-startup">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Startup Apps</h2>
+              <p class="hint no-margin">Manage apps that launch automatically when you log in (<code>~/.config/autostart</code>).</p>
+            </div>
+            <div class="btn-row">
+              <span class="chip" id="startupCount">0 apps</span>
+              <button class="btn-secondary" id="btnRefreshStartup">Refresh</button>
+              <button class="btn-primary" id="btnOpenAddStartup">+ Add App</button>
+            </div>
+          </div>
+          <div class="startup-list" id="startupList">
+            <div class="muted">Loading startup apps…</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TWEAKS & HEALTH -->
+      <section class="view" id="view-tweaks">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Power &amp; Performance Profile (tuned-adm)</h2>
+              <p class="hint no-margin">Uses Bazzite's built-in <code>tuned</code> profiles instead of unsafe registry/sysctl hacks.</p>
+            </div>
+            <span class="chip emerald-chip" id="tweaksActiveProfile">Active: —</span>
+          </div>
+          <div class="profile-grid" id="profileGrid"></div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <h2>Secure Boot &amp; Kernel Tuning</h2>
+              <button class="btn-secondary" id="btnRefreshHealth">Refresh</button>
+            </div>
+            <div class="kv-grid">
+              <div class="kv"><span>Secure Boot</span><strong id="hlSb">—</strong></div>
+              <div class="kv"><span>Universal Blue MOK</span><strong id="hlMok">—</strong></div>
+              <div class="kv"><span>vm.swappiness</span><strong id="hlSwap">—</strong></div>
+              <div class="kv"><span>vm.dirty_ratio</span><strong id="hlDirty">—</strong></div>
+              <div class="kv"><span>vfs_cache_pressure</span><strong id="hlVfs">—</strong></div>
+              <div class="kv"><span>Steam Shader Cache</span><strong id="hlShader">—</strong></div>
+            </div>
+            <p class="hint">
+              If Secure Boot fails to open Bazzite after a BIOS reset, run <code>ujust enroll-secure-boot-key</code> in a terminal, reboot, enroll with password <code>universalblue</code>, then re-enable Secure Boot in BIOS.
+            </p>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>Failed Services</h2>
+              <span class="chip">systemctl --failed</span>
+            </div>
+            <pre class="mini-pre" id="hlFailed">Loading…</pre>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Bazzite Deployments</h2>
+            <span class="chip">rpm-ostree status</span>
+          </div>
+          <pre class="mini-pre" id="hlOstree">Loading…</pre>
+        </div>
+      </section>
+
+      <!-- SETTINGS -->
+      <section class="view" id="view-settings">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Stat Indicator Style</h2>
+              <p class="hint no-margin">Choose how CPU, RAM, GPU, and Storage meters look on the Overview dashboard.</p>
+            </div>
+            <span class="chip emerald-chip" id="settingsStyleChip">Active</span>
+          </div>
+          <div class="style-choice-grid">
+            <button class="choice-card" data-set-meter="line">
+              <div class="preview-line">
+                <span class="preview-num">64.0%</span>
+                <div class="progress"><div class="progress-bar cyan" style="width:64%"></div></div>
+              </div>
+              <strong>Progress Line</strong>
+              <span>Clean minimalist horizontal bars.</span>
+            </button>
+            <button class="choice-card" data-set-meter="gauge">
+              <div class="preview-gauge" id="previewMeterGauge"></div>
+              <strong>Meter (Gauge)</strong>
+              <span>Speedometer-style arc with redline &amp; needle.</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <h2>Color Theme</h2>
+              <span class="chip">Accent</span>
+            </div>
+            <div class="theme-grid">
+              <button class="theme-card" data-set-theme="cyber">
+                <span class="theme-swatches"><i style="background:#22d3ee"></i><i style="background:#10b981"></i></span>
+                <strong>Cyan / Emerald</strong>
+              </button>
+              <button class="theme-card" data-set-theme="redline">
+                <span class="theme-swatches"><i style="background:#fb7185"></i><i style="background:#f59e0b"></i></span>
+                <strong>Redline Racing</strong>
+              </button>
+              <button class="theme-card" data-set-theme="violet">
+                <span class="theme-swatches"><i style="background:#a78bfa"></i><i style="background:#e879f9"></i></span>
+                <strong>Neon Violet</strong>
+              </button>
+              <button class="theme-card" data-set-theme="ice">
+                <span class="theme-swatches"><i style="background:#60a5fa"></i><i style="background:#cbd5e1"></i></span>
+                <strong>Ice Stealth</strong>
+              </button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>Telemetry &amp; Display</h2>
+              <button class="btn-ghost-sm" id="btnResetSettings">Reset Defaults</button>
+            </div>
+            <div class="settings-rows">
+              <label class="setting-row toggle-row">
+                <div>
+                  <strong>Compact Mode</strong>
+                  <span>Tighter card padding for smaller windows.</span>
+                </div>
+                <input type="checkbox" class="toggle-input" id="setCompact" />
+              </label>
+              <label class="setting-row toggle-row">
+                <div>
+                  <strong>Show Quick Actions</strong>
+                  <span>Display shortcut buttons on Overview.</span>
+                </div>
+                <input type="checkbox" class="toggle-input" id="setShowQuick" />
+              </label>
+              <label class="setting-row toggle-row">
+                <div>
+                  <strong>Show Top Processes</strong>
+                  <span>Display memory consumer table on Overview.</span>
+                </div>
+                <input type="checkbox" class="toggle-input" id="setShowProcs" />
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Startup &amp; Auto RAM Trim</h2>
+                <p class="hint no-margin">Control login launch and automatic page cache trimming.</p>
+              </div>
+              <span class="chip emerald-chip" id="autoTrimStatusChip">Manual</span>
+            </div>
+            <div class="settings-rows">
+              <div class="setting-row toggle-row">
+                <div>
+                  <strong>Start on Login</strong>
+                  <span>Launch Bonjohr Optimizer automatically (Linux equivalent of Start with Windows).</span>
+                </div>
+                <label class="switch" aria-label="Toggle Start on Login">
+                  <input type="checkbox" id="setAutostart" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+              <div class="setting-row toggle-row">
+                <div>
+                  <strong>Auto Trim RAM</strong>
+                  <span>Automatically drop reclaimable page cache when RAM crosses your threshold.</span>
+                </div>
+                <label class="switch" aria-label="Toggle Auto Trim RAM">
+                  <input type="checkbox" id="setAutoRamTrim" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+              <div class="setting-row toggle-row">
+                <div>
+                  <strong>Run in Background (System Tray)</strong>
+                  <span>Keep Bonjohr Optimizer running in the system tray when closed (Alt+F4 / X). Right-click the tray icon to Exit.</span>
+                </div>
+                <label class="switch" aria-label="Toggle Close to System Tray">
+                  <input type="checkbox" id="setCloseToTray" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+              <div class="setting-row range-row">
+                <div class="range-head">
+                  <div>
+                    <strong>RAM Threshold</strong>
+                    <span id="autoTrimMeta">Triggers at 85% RAM usage (5 min cooldown).</span>
+                  </div>
+                  <span class="chip" id="setAutoRamVal">85%</span>
+                </div>
+                <input type="range" class="range-input" id="setAutoRamThreshold" min="50" max="95" step="1" value="85" />
+              </div>
+            </div>
+            <p class="hint">Auto trim uses <code>pkexec</code> to flush Linux page cache when triggered while Bonjohr Optimizer is open.</p>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Program Updates &amp; GitHub</h2>
+                <p class="hint no-margin">Installed build, GitHub repo link, and release checks.</p>
+              </div>
+              <div class="btn-row">
+                <span class="chip" id="githubStatusChip">GitHub: Not linked</span>
+                <span class="chip emerald-chip" id="appVersionBadge">v1.3</span>
+              </div>
+            </div>
+            <div class="update-box">
+              <div class="update-status-row">
+                <strong id="appUpdateHeadline">Bonjohr Optimizer v1.3</strong>
+                <div class="btn-row">
+                  <button class="btn-secondary" id="btnCheckProgramUpdate">Check Updates</button>
+                  <button class="btn-primary" id="btnSelfUpdate">Update Now</button>
+                </div>
+              </div>
+              <div class="muted update-msg" id="appUpdateMsg">Click "Check Updates" to verify your version.</div>
+              <ul class="changelog-list" id="appChangelogList"></ul>
+            </div>
+            <label class="setting-row">
+              <div>
+                <strong>GitHub Repo or Update URL</strong>
+                <span>Use <code>owner/repo</code> or an HTTPS JSON manifest URL.</span>
+              </div>
+              <input type="text" class="search-input discord-input" id="setUpdateUrl" placeholder="owner/repo or https://…" />
+            </label>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Discord Rich Presence (Optional)</h2>
+              <p class="hint no-margin">Show "Playing Bonjohr Optimizer" with your active tab and elapsed timer on your Discord profile.</p>
+            </div>
+            <span class="chip" id="discordStatusChip">Disabled</span>
+          </div>
+          <div class="discord-grid">
+            <label class="setting-row toggle-row">
+              <div>
+                <strong>Enable Discord Status</strong>
+                <span>Optional — off by default until you turn it on.</span>
+              </div>
+              <input type="checkbox" class="toggle-input" id="discordEnabled" />
+            </label>
+            <label class="setting-row toggle-row">
+              <div>
+                <strong>Show Live CPU / RAM</strong>
+                <span>Displays current usage under the active tab name.</span>
+              </div>
+              <input type="checkbox" class="toggle-input" id="discordShowStats" />
+            </label>
+            <label class="setting-row">
+              <div>
+                <strong>Discord Application ID</strong>
+                <span>Required by Discord to show your app name &amp; icon.</span>
+              </div>
+              <input type="text" class="search-input discord-input" id="discordClientId" placeholder="e.g. 123456789012345678" inputmode="numeric" />
+            </label>
+            <label class="setting-row">
+              <div>
+                <strong>Icon Asset Key (Optional)</strong>
+                <span>Name of the image uploaded in Art Assets.</span>
+              </div>
+              <input type="text" class="search-input discord-input" id="discordLargeImage" placeholder="e.g. bonjohr_logo" />
+            </label>
+          </div>
+          <div class="discord-footer">
+            <p class="hint no-margin">
+              To display <strong>Bonjohr Optimizer</strong> with your icon: create a free app named <code>Bonjohr Optimizer</code> at <code>discord.com/developers/applications</code>, copy its <strong>Application ID</strong>, and paste it above.
+            </p>
+            <button class="btn-primary" id="btnSaveDiscord">Save &amp; Apply</button>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- ACTIVITY CONSOLE DRAWER -->
+  <div class="console-drawer" id="consoleDrawer">
+    <div class="console-head">
+      <div class="console-title">
+        <span class="chip" id="consoleStatus">Idle</span>
+        <strong id="consoleTitle">Activity Log</strong>
+      </div>
+      <div class="btn-row">
+        <button class="btn-ghost-sm" id="btnClearConsole">Clear</button>
+        <button class="btn-ghost-sm" id="btnCloseConsole">Hide</button>
+      </div>
+    </div>
+    <pre class="console-body" id="consoleBody">Ready.</pre>
+  </div>
+
+  <!-- CONFIRM MODAL -->
+  <div class="modal-backdrop hidden" id="confirmModal">
+    <div class="modal">
+      <h3 id="modalTitle">Confirm Action</h3>
+      <p id="modalDesc">Are you sure?</p>
+      <pre class="cmd-preview" id="modalCmd"></pre>
+      <div class="modal-note hidden" id="modalNote"></div>
+      <div class="modal-actions">
+        <button class="btn-secondary" id="modalCancel">Cancel</button>
+        <button class="btn-primary" id="modalConfirm">Run Action</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- DEEP UNINSTALL (REVO MODE) MODAL -->
+  <div class="modal-backdrop hidden" id="deepRemoveModal">
+    <div class="modal modal-wide">
+      <div class="card-head compact">
+        <h3 id="drTitle">Deep Uninstall</h3>
+        <button class="btn-ghost-sm" id="drClose">Close</button>
+      </div>
+      <p id="drDesc">Uninstall this app and clean leftover files from its root.</p>
+      <pre class="cmd-preview" id="drCmd"></pre>
+      <div class="setting-row toggle-row" style="margin-bottom:10px">
+        <div>
+          <strong>Deep Clean Leftovers (Revo Mode)</strong>
+          <span>Also delete selected app data, config, cache, shortcuts &amp; registry leftovers.</span>
+        </div>
+        <label class="switch" aria-label="Toggle Deep Clean Leftovers">
+          <input type="checkbox" id="drDeepToggle" checked />
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div id="drLeftoversSection">
+        <div class="dr-head">
+          <span class="chip" id="drTotalChip">Scanning leftovers…</span>
+          <div class="btn-row">
+            <button class="btn-ghost-sm" id="drSelectAll">Select All</button>
+            <button class="btn-ghost-sm" id="drSelectNone">None</button>
+          </div>
+        </div>
+        <div class="picker-list dr-list" id="drList">
+          <div class="muted">Scanning for leftover files, configs &amp; caches…</div>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn-secondary" id="drCancel">Cancel</button>
+        <button class="btn-danger" id="drConfirm" style="padding:9px 15px;font-size:13px">Uninstall &amp; Clean All</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ADD STARTUP APP MODAL -->
+  <div class="modal-backdrop hidden" id="addStartupModal">
+    <div class="modal modal-wide">
+      <div class="card-head compact">
+        <h3>Add Startup App</h3>
+        <button class="btn-ghost-sm" id="addStartupClose">Close</button>
+      </div>
+      <p>Choose an installed application to launch automatically when you log in.</p>
+      <input type="search" class="search-input full-width" id="startupPickerSearch" placeholder="Search installed apps…" />
+      <div class="picker-list" id="startupPickerList">
+        <div class="muted">Loading applications…</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="resize-grip" id="resizeGrip" title="Drag to resize"></div>
+  <div class="toast-container" id="toasts"></div>
+  <script src="/app.js"></script>
+</body>
+</html>
