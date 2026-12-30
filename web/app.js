@@ -465,6 +465,7 @@ function renderStats(s) {
   sbEl.className = `badge ${sbEnabled ? "ok" : "warn"}`;
 
   renderOverviewProcs(s);
+  renderHealthScore(s);
 
   if (lastSeenAutoTrimJobId === null) {
     lastSeenAutoTrimJobId = s.auto_trim_job_id || "";
@@ -534,9 +535,13 @@ function runSelectedCleanup() {
     confirmLabel: "Clean Now",
     onConfirm: async () => {
       const res = await api("/api/cleanup/run", { method: "POST", body: JSON.stringify({ targets: selected }) });
+      const beforeRam = lastStats?.memory?.used_pct ?? null;
       pollJob(res.job_id, (job) => {
         if (job && job.status === "done" && job.result && job.result.freed_human) {
           toast(`Cleaned ${job.result.freed_human}!`, "ok");
+          const rows = [{ label: "Cache Freed", value: job.result.freed_human }];
+          if (beforeRam !== null) rows.unshift({ label: "RAM Usage", value: `${beforeRam.toFixed(1)}%` });
+          showBeforeAfter("Temp Cleanup Complete", rows);
         }
         loadCleanup();
       });
@@ -810,6 +815,7 @@ async function loadTweaks() {
 }
 
 function syncNavUpdateBadge(count) {
+  _hsUpdateCount = count;
   const b = document.getElementById("navUpdateBadge");
   if (!b) return;
   if (count > 0) {
@@ -859,6 +865,238 @@ document.getElementById("overviewSortTabs").addEventListener("click", (e) => {
   overviewProcSort = tab.dataset.ovSort;
   document.querySelectorAll("#overviewSortTabs .tab").forEach((t) => t.classList.toggle("active", t === tab));
   if (lastStats) renderOverviewProcs(lastStats);
+});
+
+let _lastBaText = "";
+function showBeforeAfter(title, rows) {
+  const card = document.getElementById("baCard");
+  const titleEl = document.getElementById("baTitle");
+  const rowsEl = document.getElementById("baRows");
+  if (!card || !titleEl || !rowsEl) return;
+  titleEl.textContent = title;
+  rowsEl.innerHTML = rows
+    .map((r) => `<div class="ba-row"><span>${escapeHtml(r.label)}</span><strong>${escapeHtml(r.value)}</strong></div>`)
+    .join("");
+  _lastBaText = `Bonjohr Optimizer — ${title}\n` + rows.map((r) => `• ${r.label}: ${r.value}`).join("\n");
+  card.classList.remove("hidden");
+}
+
+document.getElementById("baClose")?.addEventListener("click", () => {
+  document.getElementById("baCard")?.classList.add("hidden");
+});
+document.getElementById("baCopy")?.addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText(_lastBaText);
+    toast("Optimization summary copied!", "ok");
+  } catch {
+    toast("Could not copy to clipboard.", "err");
+  }
+});
+
+let _hsUpdateCount = 0;
+function renderHealthScore(s) {
+  const arc = document.getElementById("hsArc");
+  const num = document.getElementById("hsNum");
+  const lbl = document.getElementById("hsLabel");
+  const chipsHost = document.getElementById("hsChips");
+  if (!arc || !num || !lbl || !chipsHost || !s) return;
+
+  let score = 100;
+  const chips = [];
+  const ramPct = Number(s.memory?.used_pct || 0);
+  if (ramPct >= 85) { score -= 22; chips.push({ t: `RAM ${ramPct.toFixed(0)}% (High)`, c: "" }); }
+  else if (ramPct >= 70) { score -= 10; chips.push({ t: `RAM ${ramPct.toFixed(0)}%`, c: "" }); }
+  else { chips.push({ t: `RAM ${ramPct.toFixed(0)}% ✓`, c: "emerald-chip" }); }
+
+  const sbOn = String(s.secure_boot || "").toLowerCase().includes("enabled");
+  if (sbOn) chips.push({ t: "Secure Boot ✓", c: "emerald-chip" });
+  else { score -= 8; chips.push({ t: "Secure Boot Off", c: "" }); }
+
+  const pp = String(s.power_profile || "").toLowerCase();
+  const isPerf = pp.includes("e9a42b02") || pp.includes("8c5e7fda") || pp.includes("throughput") || pp.includes("latency");
+  if (isPerf) chips.push({ t: "Perf Plan ✓", c: "emerald-chip" });
+  else { score -= 8; chips.push({ t: "Balanced Plan", c: "" }); }
+
+  const diskPct = Number(s.disk?.used_pct || 0);
+  if (diskPct >= 90) { score -= 16; chips.push({ t: `Disk ${diskPct.toFixed(0)}% (Low Free)`, c: "" }); }
+  else if (diskPct >= 80) { score -= 6; chips.push({ t: `Disk ${diskPct.toFixed(0)}%`, c: "" }); }
+
+  if (_hsUpdateCount > 0) {
+    score -= Math.min(12, _hsUpdateCount * 3);
+    chips.push({ t: `${_hsUpdateCount} update${_hsUpdateCount === 1 ? "" : "s"}`, c: "" });
+  }
+
+  score = Math.max(0, Math.min(100, Math.round(score)));
+  const circ = 219.9;
+  arc.style.strokeDashoffset = (circ * (1 - score / 100)).toFixed(1);
+  const color = score >= 80 ? "#10b981" : score >= 55 ? "#f59e0b" : "#fb7185";
+  arc.style.stroke = color;
+  num.textContent = String(score);
+  lbl.textContent = score >= 80 ? "Optimal" : score >= 55 ? "Good" : "Needs Attention";
+  lbl.className = `chip ${score >= 80 ? "emerald-chip" : ""}`;
+  chipsHost.innerHTML = chips.map((ch) => `<span class="chip ${ch.c}">${escapeHtml(ch.t)}</span>`).join("");
+}
+
+document.getElementById("btnFixAll")?.addEventListener("click", async () => {
+  const btn = document.getElementById("btnFixAll");
+  const beforeRam = lastStats?.memory?.used_pct ?? 0;
+  btn.disabled = true;
+  btn.textContent = "Optimizing…";
+  try {
+    const gmRes = await api("/api/gamemode/run", {
+      method: "POST",
+      body: JSON.stringify({ power_profile: true, trim_ram: true, flush_dns: true, close_pids: [] }),
+    });
+    const isWin = window.__platformMeta?.platform === "windows";
+    const clTargets = isWin ? ["win_temp"] : ["thumbnails", "pip_cache", "font_cache"];
+    const clRes = await api("/api/cleanup/run", {
+      method: "POST",
+      body: JSON.stringify({ targets: clTargets }),
+    });
+    let freedHuman = "0 B";
+    await new Promise((resolve) => pollJob(clRes.job_id, (job) => { freedHuman = job?.result?.freed_human || freedHuman; resolve(); }));
+    await new Promise((resolve) => pollJob(gmRes.job_id, () => resolve()));
+    await refreshStats();
+    const afterRam = lastStats?.memory?.used_pct ?? beforeRam;
+    showBeforeAfter("Fix All Optimization Complete", [
+      { label: "RAM Usage", value: `${beforeRam.toFixed(1)}% → ${afterRam.toFixed(1)}%` },
+      { label: "Temp Freed", value: freedHuman },
+      { label: "Power Plan", value: isWin ? "Ultimate Performance" : "Gaming Performance" },
+      { label: "DNS Cache", value: "Flushed ✓" },
+    ]);
+    toast("Fix All finished!", "ok");
+  } catch (err) {
+    toast(`Fix All error: ${err.message}`, "err");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Fix All";
+  }
+});
+
+// Active Ports tab inside Task Manager
+let activePorts = [];
+async function loadPorts() {
+  const body = document.getElementById("portsBody");
+  if (!body) return;
+  try {
+    const data = await api("/api/network/ports");
+    activePorts = data.items || [];
+    renderPorts();
+  } catch (err) {
+    if (!activePorts.length) {
+      body.innerHTML = `<tr><td colspan="6" class="muted">Failed to load ports: ${escapeHtml(err.message)}</td></tr>`;
+    }
+  }
+}
+
+function renderPorts() {
+  const body = document.getElementById("portsBody");
+  if (!body) return;
+  const q = (document.getElementById("tmSearch")?.value || "").trim().toLowerCase();
+  const rows = activePorts.filter(
+    (p) => !q || String(p.port).includes(q) || String(p.name).toLowerCase().includes(q) || String(p.pid).includes(q)
+  );
+  if (!rows.length) {
+    body.innerHTML = `<tr><td colspan="6" class="muted">No matching listening ports.</td></tr>`;
+    return;
+  }
+  body.innerHTML = rows
+    .map(
+      (p) => `<tr>
+        <td class="mono" style="color:var(--accent);font-weight:700">${p.port}</td>
+        <td><span class="chip">${escapeHtml(p.proto)}</span></td>
+        <td class="mono" title="${escapeHtml(p.address)}">${escapeHtml(p.address)}</td>
+        <td title="${escapeHtml(p.name)}"><strong>${escapeHtml(p.name)}</strong></td>
+        <td class="mono">${p.pid || "—"}</td>
+        <td style="text-align:right">${p.can_stop ? `<button class="btn-danger btn-xs" data-port-kill="${p.pid}" data-port-num="${p.port}" data-port-name="${escapeHtml(p.name)}">Kill</button>` : `<span class="muted" style="font-size:11px">Protected</span>`}</td>
+      </tr>`
+    )
+    .join("");
+}
+
+document.getElementById("portsBody")?.addEventListener("click", async (e) => {
+  const btn = e.target.closest("[data-port-kill]");
+  if (!btn) return;
+  const pid = Number(btn.dataset.portKill);
+  const port = btn.dataset.portNum;
+  const name = btn.dataset.portName;
+  btn.disabled = true;
+  try {
+    await api("/api/processes/kill", { method: "POST", body: JSON.stringify({ pid, force: true }) });
+    toast(`Closed ${name} (port ${port}).`, "ok");
+    loadPorts();
+  } catch (err) {
+    btn.disabled = false;
+    toast(err.message, "err");
+  }
+});
+
+// Cross-platform Settings Profile Export / Import (Windows <-> Bazzite)
+document.getElementById("btnExportProfile")?.addEventListener("click", async () => {
+  try {
+    const s = await api("/api/settings/app");
+    const profile = {
+      format: "bonjohr-profile-v1",
+      ui_settings: settings,
+      ignored_updates: [...ignoredUpdateIds],
+      auto_ram_trim: Boolean(s.auto_ram_trim),
+      auto_ram_threshold: Number(s.auto_ram_threshold || 85),
+      auto_clean_enabled: Boolean(s.auto_clean_enabled),
+      auto_clean_interval_hours: Number(s.auto_clean_interval_hours || 168),
+      close_to_tray: Boolean(s.close_to_tray),
+    };
+    const blob = new Blob([JSON.stringify(profile, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "bonjohr-profile.json";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    toast("Profile exported (bonjohr-profile.json)!", "ok");
+  } catch (err) {
+    toast(`Export failed: ${err.message}`, "err");
+  }
+});
+
+document.getElementById("btnImportProfile")?.addEventListener("click", () => {
+  document.getElementById("importProfileInput")?.click();
+});
+
+document.getElementById("importProfileInput")?.addEventListener("change", async (e) => {
+  const file = e.target.files?.[0];
+  e.target.value = "";
+  if (!file) return;
+  try {
+    const parsed = JSON.parse(await file.text());
+    if (!parsed || typeof parsed !== "object" || !parsed.ui_settings) {
+      throw new Error("Invalid bonjohr-profile.json file.");
+    }
+    settings = { ...DEFAULT_SETTINGS, ...parsed.ui_settings };
+    if (Array.isArray(parsed.ignored_updates)) {
+      ignoredUpdateIds = new Set(parsed.ignored_updates.map(String));
+    }
+    localStorage.setItem("bonjohr_settings", JSON.stringify(settings));
+    localStorage.setItem("bonjohr_ignored_updates", JSON.stringify([...ignoredUpdateIds]));
+    await api("/api/settings/app", {
+      method: "POST",
+      body: JSON.stringify({
+        ui_settings: settings,
+        ignored_updates: [...ignoredUpdateIds],
+        auto_ram_trim: Boolean(parsed.auto_ram_trim),
+        auto_ram_threshold: Number(parsed.auto_ram_threshold || 85),
+        auto_clean_enabled: Boolean(parsed.auto_clean_enabled),
+        auto_clean_interval_hours: Number(parsed.auto_clean_interval_hours || 168),
+        close_to_tray: Boolean(parsed.close_to_tray),
+      }),
+    });
+    applySettings();
+    loadAppSettings();
+    toast("Profile imported & applied!", "ok");
+  } catch (err) {
+    toast(`Import failed: ${err.message}`, "err");
+  }
 });
 
 let _tmInFlight = false;
@@ -988,10 +1226,20 @@ document.getElementById("tmFilterTabs").addEventListener("click", (e) => {
   if (!tab) return;
   tmFilter = tab.dataset.tmFilter;
   document.querySelectorAll("#tmFilterTabs .tab").forEach((t) => t.classList.toggle("active", t === tab));
-  renderTaskManager();
+  const isPorts = tmFilter === "ports";
+  document.getElementById("tmTableWrap")?.classList.toggle("hidden", isPorts);
+  document.getElementById("portsTableWrap")?.classList.toggle("hidden", !isPorts);
+  if (isPorts) loadPorts();
+  else renderTaskManager();
 });
-document.getElementById("tmSearch").addEventListener("input", renderTaskManager);
-document.getElementById("btnTmRefresh").addEventListener("click", loadTaskManager);
+document.getElementById("tmSearch").addEventListener("input", () => {
+  if (tmFilter === "ports") renderPorts();
+  else renderTaskManager();
+});
+document.getElementById("btnTmRefresh").addEventListener("click", () => {
+  if (tmFilter === "ports") loadPorts();
+  else loadTaskManager();
+});
 document.getElementById("btnTmPause").addEventListener("click", (e) => {
   tmPaused = !tmPaused;
   e.target.textContent = tmPaused ? "Resume" : "Pause";

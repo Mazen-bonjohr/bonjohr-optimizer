@@ -112,6 +112,25 @@
 
       <!-- OVERVIEW -->
       <section class="view active" id="view-overview">
+        <div class="card health-score-card" id="healthScoreCard">
+          <div class="hs-left">
+            <svg class="hs-ring" viewBox="0 0 84 84" aria-hidden="true">
+              <circle class="hs-track" cx="42" cy="42" r="35" />
+              <circle class="hs-arc" id="hsArc" cx="42" cy="42" r="35" stroke-dasharray="219.9" stroke-dashoffset="219.9" />
+              <text class="hs-num" id="hsNum" x="42" y="47">—</text>
+            </svg>
+            <div class="hs-info">
+              <div class="hs-head">
+                <h2>System Health Score</h2>
+                <span class="chip emerald-chip" id="hsLabel">Checking…</span>
+              </div>
+              <div class="hs-chips" id="hsChips">
+                <span class="chip">Analyzing system…</span>
+              </div>
+            </div>
+          </div>
+          <button class="btn-primary" id="btnFixAll">Fix All</button>
+        </div>
         <div class="grid-4" id="overviewStatsGrid">
           <div class="card stat-card" data-stat-card="cpu">
             <div class="stat-label">CPU Usage</div>
@@ -263,6 +282,7 @@
               <button class="tab active" data-tm-filter="apps">Apps</button>
               <button class="tab" data-tm-filter="gpu">GPU Apps</button>
               <button class="tab" data-tm-filter="all">All Processes</button>
+              <button class="tab" data-tm-filter="ports">Ports</button>
             </div>
             <div class="btn-row">
               <input type="search" class="search-input" id="tmSearch" placeholder="Filter by app or PID…" />
@@ -270,7 +290,7 @@
               <button class="btn-secondary" id="btnTmRefresh">Refresh</button>
             </div>
           </div>
-          <div class="table-wrap tm-table-wrap">
+          <div class="table-wrap tm-table-wrap" id="tmTableWrap">
             <table class="tm-table">
               <thead>
                 <tr>
@@ -285,6 +305,23 @@
               </thead>
               <tbody id="tmBody">
                 <tr><td colspan="7" class="muted">Loading apps…</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="table-wrap tm-table-wrap hidden" id="portsTableWrap">
+            <table class="apps-table">
+              <thead>
+                <tr>
+                  <th style="width:12%">Port</th>
+                  <th style="width:10%">Proto</th>
+                  <th style="width:26%">Address</th>
+                  <th style="width:24%">Process</th>
+                  <th style="width:12%">PID</th>
+                  <th style="width:16%;text-align:right">Action</th>
+                </tr>
+              </thead>
+              <tbody id="portsBody">
+                <tr><td colspan="6" class="muted">Loading active listening ports…</td></tr>
               </tbody>
             </table>
           </div>
@@ -688,7 +725,12 @@
           <div class="card">
             <div class="card-head">
               <h2>Telemetry &amp; Display</h2>
-              <button class="btn-ghost-sm" id="btnResetSettings">Reset Defaults</button>
+              <div class="btn-row">
+                <button class="btn-ghost-sm" id="btnExportProfile" title="Export your theme &amp; settings profile to share between Windows and Bazzite">Export Profile</button>
+                <button class="btn-ghost-sm" id="btnImportProfile" title="Import a bonjohr-profile.json file">Import Profile</button>
+                <input type="file" id="importProfileInput" accept="application/json,.json" class="hidden" />
+                <button class="btn-ghost-sm" id="btnResetSettings">Reset Defaults</button>
+              </div>
             </div>
             <div class="settings-rows">
               <label class="setting-row toggle-row">
@@ -963,6 +1005,16 @@
   </div>
 
   <div class="resize-grip" id="resizeGrip" title="Drag to resize"></div>
+  <div class="ba-card hidden" id="baCard" role="status" aria-live="polite">
+    <div class="ba-head">
+      <strong id="baTitle">Optimization Complete</strong>
+      <button class="btn-ghost-sm" id="baClose" style="padding:2px 8px;font-size:11px">Close</button>
+    </div>
+    <div class="ba-rows" id="baRows"></div>
+    <div class="ba-actions">
+      <button class="btn-secondary" id="baCopy" style="padding:5px 10px;font-size:11.5px">Copy Summary</button>
+    </div>
+  </div>
   <div class="toast-container" id="toasts"></div>
   <script src="/app.js"></script>
 </body>

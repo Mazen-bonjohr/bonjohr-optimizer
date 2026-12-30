@@ -2517,6 +2517,45 @@ def _parallel_dns_pings() -> dict[str, float | None]:
     return results
 
 
+def get_active_ports() -> list[dict[str, Any]]:
+    rc, out, _ = run_cmd(["ss", "-tulpn"], timeout=6)
+    items: list[dict[str, Any]] = []
+    seen: set[tuple[int, int]] = set()
+    if rc == 0 and out:
+        for line in out.splitlines()[1:]:
+            parts = line.split()
+            if len(parts) < 5:
+                continue
+            proto = parts[0].upper()
+            state = parts[1].upper()
+            local = parts[4]
+            if ":" not in local:
+                continue
+            port_s = local.rsplit(":", 1)[1]
+            if not port_s.isdigit():
+                continue
+            port = int(port_s)
+            rest = " ".join(parts[5:])
+            m_pid = re.search(r"pid=(\d+)", rest)
+            m_name = re.search(r'"([^"]+)"', rest)
+            pid = int(m_pid.group(1)) if m_pid else 0
+            name = m_name.group(1) if m_name else (f"pid-{pid}" if pid else "system")
+            if (port, pid) in seen:
+                continue
+            seen.add((port, pid))
+            items.append({
+                "port": port,
+                "proto": proto,
+                "state": state,
+                "address": local,
+                "pid": pid,
+                "name": name,
+                "can_stop": pid > 1 and pid != os.getpid(),
+            })
+    items.sort(key=lambda x: x["port"])
+    return items[:150]
+
+
 def get_dns_status() -> dict[str, Any]:
     con = _get_active_nm_connection()
     dns_list: list[str] = []
@@ -3098,6 +3137,8 @@ class BonjohrHandler(BaseHTTPRequestHandler):
             self.send_json(_app_settings.check_program_update())
         elif path == "/api/network/dns-status":
             self.send_json(get_dns_status())
+        elif path == "/api/network/ports":
+            self.send_json({"items": get_active_ports()})
         elif path == "/api/storage/downloads-scan":
             self.send_json(scan_downloads_and_dupes())
         elif path == "/api/cleanup/orphans":

@@ -801,6 +801,43 @@ def get_active_power_profile() -> str:
     return "unknown"
 
 
+def get_active_ports() -> list[dict[str, Any]]:
+    pid_names = {pid: name for pid, name in _enum_win_pids()}
+    rc, out, _ = run_cmd(["netstat", "-ano", "-p", "tcp"], timeout=8)
+    items: list[dict[str, Any]] = []
+    seen: set[tuple[int, int]] = set()
+    if rc == 0 and out:
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) < 5 or parts[0].upper() != "TCP":
+                continue
+            local_addr, state, pid_s = parts[1], parts[3].upper(), parts[4]
+            if state != "LISTENING" or not pid_s.isdigit():
+                continue
+            if ":" not in local_addr:
+                continue
+            port_s = local_addr.rsplit(":", 1)[1]
+            if not port_s.isdigit():
+                continue
+            port = int(port_s)
+            pid = int(pid_s)
+            if (port, pid) in seen:
+                continue
+            seen.add((port, pid))
+            name = pid_names.get(pid, f"pid-{pid}")
+            items.append({
+                "port": port,
+                "proto": "TCP",
+                "state": state,
+                "address": local_addr,
+                "pid": pid,
+                "name": name,
+                "can_stop": not _is_protected_process(pid, name),
+            })
+    items.sort(key=lambda x: x["port"])
+    return items[:150]
+
+
 def get_stats() -> dict[str, Any]:
     disks = get_cached("disks", 5.0, get_all_disks)
     all_procs = get_cached("all_procs", 1.8, _collect_all_processes)
@@ -2918,6 +2955,8 @@ class BonjohrWinHandler(BaseHTTPRequestHandler):
             self.send_json(_app_settings.check_program_update())
         elif path == "/api/network/dns-status":
             self.send_json(get_dns_status())
+        elif path == "/api/network/ports":
+            self.send_json({"items": get_active_ports()})
         elif path == "/api/storage/downloads-scan":
             self.send_json(scan_downloads_and_dupes())
         elif path == "/api/cleanup/orphans":
