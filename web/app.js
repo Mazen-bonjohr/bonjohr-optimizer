@@ -21,6 +21,7 @@ const DEFAULT_SETTINGS = {
   compact: false,
   showQuick: true,
   showProcs: true,
+  snow: false,
 };
 
 function loadSettings() {
@@ -144,6 +145,9 @@ function applySettings() {
   if (qkChk) qkChk.checked = Boolean(settings.showQuick);
   const prChk = document.getElementById("setShowProcs");
   if (prChk) prChk.checked = Boolean(settings.showProcs);
+  const snowChk = document.getElementById("setSnow");
+  if (snowChk) snowChk.checked = Boolean(settings.snow);
+  updateSnowEffect(Boolean(settings.snow));
 
   // Update theme colors on gauges
   const cs = getComputedStyle(document.body);
@@ -1172,11 +1176,100 @@ document.querySelectorAll("[data-set-meter]").forEach((btn) =>
 );
 document.querySelectorAll("[data-set-theme]").forEach((btn) =>
   btn.addEventListener("click", () => {
-    settings.theme = btn.dataset.setTheme;
+    const nextTheme = btn.dataset.setTheme;
+    settings.theme = nextTheme;
+    if (nextTheme === "christmas") {
+      settings.snow = true;
+    }
     saveSettings();
     applySettings();
   })
 );
+document.getElementById("setSnow").addEventListener("change", (e) => {
+  settings.snow = e.target.checked;
+  saveSettings();
+  applySettings();
+});
+
+// Lightweight optional snowfall effect (zero CPU when disabled or hidden)
+let _snowRaf = 0;
+let _snowFlakes = [];
+let _snowResizeBound = false;
+
+function _resizeSnowCanvas(canvas) {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.floor(window.innerWidth * dpr);
+  canvas.height = Math.floor(window.innerHeight * dpr);
+  const ctx = canvas.getContext("2d");
+  if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+function updateSnowEffect(enabled) {
+  const canvas = document.getElementById("snowCanvas");
+  if (!canvas) return;
+  if (!enabled) {
+    if (_snowRaf) {
+      cancelAnimationFrame(_snowRaf);
+      _snowRaf = 0;
+    }
+    canvas.classList.add("hidden");
+    const ctx = canvas.getContext("2d");
+    if (ctx) ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+    return;
+  }
+  canvas.classList.remove("hidden");
+  _resizeSnowCanvas(canvas);
+  if (!_snowResizeBound) {
+    _snowResizeBound = true;
+    window.addEventListener("resize", () => {
+      if (settings.snow) _resizeSnowCanvas(canvas);
+    });
+  }
+  if (!_snowFlakes.length) {
+    const count = 42;
+    for (let i = 0; i < count; i++) {
+      _snowFlakes.push({
+        x: Math.random() * window.innerWidth,
+        y: Math.random() * window.innerHeight,
+        r: 1.2 + Math.random() * 2.4,
+        vy: 0.45 + Math.random() * 0.85,
+        phase: Math.random() * Math.PI * 2,
+        drift: 0.25 + Math.random() * 0.45,
+        alpha: 0.25 + Math.random() * 0.45,
+      });
+    }
+  }
+  if (_snowRaf) return;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  const tick = () => {
+    if (!settings.snow) {
+      _snowRaf = 0;
+      return;
+    }
+    _snowRaf = requestAnimationFrame(tick);
+    if (document.hidden) return;
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    ctx.clearRect(0, 0, w, h);
+    for (const f of _snowFlakes) {
+      f.phase += 0.015;
+      f.y += f.vy;
+      f.x += Math.sin(f.phase) * f.drift;
+      if (f.y > h + 6) {
+        f.y = -6;
+        f.x = Math.random() * w;
+      }
+      if (f.x < -6) f.x = w + 6;
+      if (f.x > w + 6) f.x = -6;
+      ctx.beginPath();
+      ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(241, 245, 249, ${f.alpha.toFixed(2)})`;
+      ctx.fill();
+    }
+  };
+  _snowRaf = requestAnimationFrame(tick);
+}
 document.getElementById("setCompact").addEventListener("change", (e) => {
   settings.compact = e.target.checked;
   saveSettings();

@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
+  <canvas id="snowCanvas" class="snow-canvas hidden" aria-hidden="true"></canvas>
   <!-- Custom Spotify-style integrated titlebar -->
   <header class="titlebar" id="titlebar">
     <div class="tb-brand">
@@ -632,6 +633,10 @@
                 <span class="theme-swatches"><i style="background:#60a5fa"></i><i style="background:#cbd5e1"></i></span>
                 <strong>Ice Stealth</strong>
               </button>
+              <button class="theme-card theme-christmas" data-set-theme="christmas">
+                <span class="theme-swatches"><i style="background:#ef4444"></i><i style="background:#22c55e"></i><i style="background:#fbbf24"></i></span>
+                <strong>❄ Christmas &amp; Snow</strong>
+              </button>
             </div>
           </div>
 
@@ -661,6 +666,13 @@
                   <span>Display memory consumer table on Overview.</span>
                 </div>
                 <input type="checkbox" class="toggle-input" id="setShowProcs" />
+              </label>
+              <label class="setting-row toggle-row">
+                <div>
+                  <strong>Light Snowfall</strong>
+                  <span>Optional gentle snow particles across the app (off in defaults).</span>
+                </div>
+                <input type="checkbox" class="toggle-input" id="setSnow" />
               </label>
             </div>
           </div>
