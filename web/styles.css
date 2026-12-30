@@ -332,7 +332,7 @@ body[data-win-style="macos"] .tb-controls {
   padding: 0 6px 0 14px;
 }
 body[data-win-style="macos"] .tb-brand {
-  padding-left: 8px;
+  display: none;
 }
 body[data-win-style="macos"] .tb-btn {
   width: 12px;
