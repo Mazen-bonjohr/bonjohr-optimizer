@@ -70,7 +70,7 @@
         <button class="nav-item" data-view="updates">
           <span class="nav-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
-          </span> App Update
+          </span> App Update <span class="nav-badge hidden" id="navUpdateBadge">0</span>
         </button>
         <button class="nav-item" data-view="startup">
           <span class="nav-icon" aria-hidden="true">
@@ -118,6 +118,7 @@
             <div class="stat-line-wrap">
               <div class="stat-value" id="statCpu">—%</div>
               <div class="progress"><div class="progress-bar cyan" id="barCpu" style="width:0%"></div></div>
+              <svg class="sparkline" id="sparkCpu" viewBox="0 0 120 24" preserveAspectRatio="none" aria-hidden="true"><polyline fill="none" stroke="var(--accent)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" points="0,24 120,24" /></svg>
             </div>
             <div class="gauge-wrap" id="gaugeCpu"></div>
             <div class="stat-meta" id="metaCpu">Load: —</div>
@@ -127,6 +128,7 @@
             <div class="stat-line-wrap">
               <div class="stat-value" id="statRam">—%</div>
               <div class="progress"><div class="progress-bar emerald" id="barRam" style="width:0%"></div></div>
+              <svg class="sparkline" id="sparkRam" viewBox="0 0 120 24" preserveAspectRatio="none" aria-hidden="true"><polyline fill="none" stroke="var(--accent-2)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" points="0,24 120,24" /></svg>
             </div>
             <div class="gauge-wrap" id="gaugeRam"></div>
             <div class="stat-meta" id="metaRam">— / —</div>
@@ -136,6 +138,7 @@
             <div class="stat-line-wrap">
               <div class="stat-value" id="statGpu">—%</div>
               <div class="progress"><div class="progress-bar amber" id="barGpu" style="width:0%"></div></div>
+              <svg class="sparkline" id="sparkGpu" viewBox="0 0 120 24" preserveAspectRatio="none" aria-hidden="true"><polyline fill="none" stroke="var(--amber)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" points="0,24 120,24" /></svg>
             </div>
             <div class="gauge-wrap" id="gaugeGpu"></div>
             <div class="stat-meta" id="metaGpu">Detecting NVIDIA…</div>
@@ -568,7 +571,10 @@
           <div class="card">
             <div class="card-head">
               <h2>Failed Services</h2>
-              <span class="chip">systemctl --failed</span>
+              <div class="btn-row">
+                <button class="btn-secondary hidden" id="btnRelaunchAdmin" style="padding:5px 10px;font-size:11.5px">Restart as Admin</button>
+                <span class="chip">systemctl --failed</span>
+              </div>
             </div>
             <pre class="mini-pre" id="hlFailed">Loading…</pre>
           </div>
@@ -826,20 +832,6 @@
       </div>
     </div>
     <pre class="console-body" id="consoleBody">Ready.</pre>
-  </div>
-
-  <!-- CONFIRM MODAL -->
-  <div class="modal-backdrop hidden" id="confirmModal">
-    <div class="modal">
-      <h3 id="modalTitle">Confirm Action</h3>
-      <p id="modalDesc">Are you sure?</p>
-      <pre class="cmd-preview" id="modalCmd"></pre>
-      <div class="modal-note hidden" id="modalNote"></div>
-      <div class="modal-actions">
-        <button class="btn-secondary" id="modalCancel">Cancel</button>
-        <button class="btn-primary" id="modalConfirm">Run Action</button>
-      </div>
-    </div>
   </div>
 
   <!-- DEEP UNINSTALL (REVO MODE) MODAL -->

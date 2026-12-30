@@ -188,8 +188,21 @@ let availableDisks = [];
 let selectedDiskId = localStorage.getItem("bonjohr_selected_disk") || "";
 let activeJobPolls = new Map();
 let lastSeenAutoTrimJobId = null;
-let pendingConfirm = null;
 let overviewProcSort = "ram";
+const _sparkData = { cpu: [], ram: [], gpu: [] };
+
+function pushSpark(id, key, pct) {
+  const arr = _sparkData[key];
+  if (!arr) return;
+  const val = Math.max(0, Math.min(100, Number.isFinite(pct) ? pct : 0));
+  arr.push(val);
+  if (arr.length > 40) arr.shift();
+  const poly = document.querySelector(`#${id} polyline`);
+  if (!poly || arr.length < 2) return;
+  const step = 120 / Math.max(1, arr.length - 1);
+  const pts = arr.map((v, i) => `${(i * step).toFixed(1)},${(22 - (v / 100) * 20).toFixed(1)}`).join(" ");
+  poly.setAttribute("points", pts);
+}
 let tmData = { apps: [], processes: [], summary: {} };
 let tmSortKey = "cpu_pct";
 let tmSortDir = "desc";
@@ -243,11 +256,6 @@ function openConfirm({ onConfirm }) {
   Promise.resolve()
     .then(() => onConfirm())
     .catch((err) => toast(err?.message || String(err), "err"));
-}
-
-function closeConfirm() {
-  document.getElementById("confirmModal").classList.add("hidden");
-  pendingConfirm = null;
 }
 
 function updateConsole(title, status = "Running") {
@@ -380,12 +388,14 @@ function renderStats(s) {
   document.getElementById("statCpu").textContent = `${s.cpu_pct.toFixed(1)}%`;
   document.getElementById("barCpu").style.width = `${s.cpu_pct}%`;
   updateCarGauge("gCpu", s.cpu_pct, `${s.cpu_pct.toFixed(1)}%`);
+  pushSpark("sparkCpu", "cpu", s.cpu_pct);
   document.getElementById("metaCpu").textContent = `Load: ${s.load_avg.join(" · ")} (${s.cpu_cores} threads)`;
 
   const m = s.memory;
   document.getElementById("statRam").textContent = `${m.used_pct.toFixed(1)}%`;
   document.getElementById("barRam").style.width = `${m.used_pct}%`;
   updateCarGauge("gRam", m.used_pct, `${m.used_pct.toFixed(1)}%`);
+  pushSpark("sparkRam", "ram", m.used_pct);
   document.getElementById("metaRam").textContent = `${fmtBytes(m.used)} / ${fmtBytes(m.total)}`;
 
   // Boost view stack
@@ -405,6 +415,7 @@ function renderStats(s) {
     document.getElementById("statGpu").textContent = `${s.gpu.util_pct}%`;
     document.getElementById("barGpu").style.width = `${s.gpu.util_pct}%`;
     updateCarGauge("gGpu", s.gpu.util_pct, `${s.gpu.util_pct}%`);
+    pushSpark("sparkGpu", "gpu", s.gpu.util_pct);
     document.getElementById("metaGpu").textContent = `${fmtTemp(s.gpu.temp_c)} · ${s.gpu.vram_used_mb} / ${s.gpu.vram_total_mb} MB VRAM`;
     document.getElementById("gpuDriverChip").textContent = `Driver ${s.gpu.driver}`;
     document.getElementById("gpuName").textContent = s.gpu.name;
@@ -497,7 +508,12 @@ function runSelectedCleanup() {
     confirmLabel: "Clean Now",
     onConfirm: async () => {
       const res = await api("/api/cleanup/run", { method: "POST", body: JSON.stringify({ targets: selected }) });
-      pollJob(res.job_id, () => loadCleanup());
+      pollJob(res.job_id, (job) => {
+        if (job && job.status === "done" && job.result && job.result.freed_human) {
+          toast(`Cleaned ${job.result.freed_human}!`, "ok");
+        }
+        loadCleanup();
+      });
     },
   });
 }
@@ -584,6 +600,7 @@ async function checkUpdates() {
     availableUpdates = list;
     chip.textContent = `${list.length} update${list.length === 1 ? "" : "s"}`;
     chip.className = `chip ${list.length ? "emerald-chip" : ""}`;
+    syncNavUpdateBadge(list.length);
     renderUpdatesTable();
   } catch (err) {
     chip.textContent = "Error";
@@ -637,6 +654,17 @@ async function loadTweaks() {
   }
 }
 
+function syncNavUpdateBadge(count) {
+  const b = document.getElementById("navUpdateBadge");
+  if (!b) return;
+  if (count > 0) {
+    b.textContent = String(count);
+    b.classList.remove("hidden");
+  } else {
+    b.classList.add("hidden");
+  }
+}
+
 async function loadHealth() {
   try {
     const h = await api("/api/health");
@@ -645,6 +673,8 @@ async function loadHealth() {
     if (isWin) {
       document.getElementById("hlMok").textContent = h.is_admin ? "Admin ✓" : "Standard User";
       document.getElementById("hlMok").style.color = h.is_admin ? "#10b981" : "#94a3b8";
+      const adminBtn = document.getElementById("btnRelaunchAdmin");
+      if (adminBtn) adminBtn.classList.toggle("hidden", Boolean(h.is_admin));
     } else {
       document.getElementById("hlMok").textContent = h.ublue_mok_enrolled ? "Enrolled ✓" : "Not Enrolled";
       document.getElementById("hlMok").style.color = h.ublue_mok_enrolled ? "#10b981" : "#fbbf24";
@@ -816,19 +846,15 @@ document.querySelectorAll(".tm-table th.sortable").forEach((th) => {
   });
 });
 
-document.getElementById("modalCancel").addEventListener("click", closeConfirm);
-document.getElementById("confirmModal").addEventListener("click", (e) => {
-  if (e.target.id === "confirmModal") closeConfirm();
-});
-document.getElementById("modalConfirm").addEventListener("click", async () => {
-  const fn = pendingConfirm;
-  closeConfirm();
-  if (fn) {
-    try {
-      await fn();
-    } catch (err) {
-      toast(err.message, "err");
+document.getElementById("btnRelaunchAdmin")?.addEventListener("click", async () => {
+  try {
+    const res = await api("/api/app/relaunch-admin", { method: "POST", body: "{}" });
+    if (res.ok) {
+      toast("Restarting as Administrator…", "info");
+      setTimeout(() => window.close(), 200);
     }
+  } catch (err) {
+    toast(err.message, "err");
   }
 });
 
@@ -1027,6 +1053,7 @@ document.getElementById("updTableBody").addEventListener("click", async (e) => {
           chip.className = `chip ${availableUpdates.length ? "emerald-chip" : ""}`;
         }
         renderUpdatesTable();
+        syncNavUpdateBadge(availableUpdates.length);
         toast(`Updated ${updName}!`, "ok");
       } else {
         renderUpdatesTable();
@@ -1960,3 +1987,12 @@ loadAppSettings();
 loadDiscordStatus();
 refreshStats();
 restartStatsTimer();
+// Quietly populate App Update badge a few seconds after launch
+setTimeout(() => {
+  api("/api/updates/check")
+    .then((d) => {
+      const n = (d.flatpak?.length || 0) + (d.brew?.length || 0) + (d.system_has_update ? 1 : 0);
+      syncNavUpdateBadge(n);
+    })
+    .catch(() => {});
+}, 2500);

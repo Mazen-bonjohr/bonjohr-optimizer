@@ -126,6 +126,13 @@ def run_cmd(
 def create_job(title: str, command_preview: str) -> str:
     job_id = uuid.uuid4().hex[:12]
     with _jobs_lock:
+        if len(_jobs) >= 40:
+            finished = sorted(
+                ((k, v.get("finished_at") or 0) for k, v in _jobs.items() if v.get("status") != "running"),
+                key=lambda x: x[1],
+            )
+            for old_id, _ in finished[: max(0, len(_jobs) - 30)]:
+                _jobs.pop(old_id, None)
         _jobs[job_id] = {
             "id": job_id,
             "title": title,

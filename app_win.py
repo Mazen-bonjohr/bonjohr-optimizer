@@ -188,6 +188,13 @@ def run_ps(script: str, timeout: int = 20) -> tuple[int, str, str]:
 def create_job(title: str, command_preview: str) -> str:
     job_id = uuid.uuid4().hex[:12]
     with _jobs_lock:
+        if len(_jobs) >= 40:
+            finished = sorted(
+                ((k, v.get("finished_at") or 0) for k, v in _jobs.items() if v.get("status") != "running"),
+                key=lambda x: x[1],
+            )
+            for old_id, _ in finished[: max(0, len(_jobs) - 30)]:
+                _jobs.pop(old_id, None)
         _jobs[job_id] = {
             "id": job_id,
             "title": title,
@@ -2453,10 +2460,38 @@ def execute_self_update_job(job_id: str) -> None:
         append_job_log(job_id, "\nUpdate complete! Close and reopen Bonjohr Optimizer.exe to reload.")
         finish_job(job_id, "done", {"restarting": False})
     else:
+        append_job_log(job_id, "\nTip: If Bonjohr Optimizer.exe is locked while running, close it and run sync.bat.")
         finish_job(job_id, "error", {"exit_code": rc})
 
 
-# Native Windows window controls for frameless --app mode
+def _relaunch_as_admin() -> tuple[bool, str]:
+    if os.name != "nt":
+        return False, "Windows only."
+    exe = (BASE_DIR / "Bonjohr Optimizer.exe").resolve()
+    target = str(exe) if exe.is_file() else str((BASE_DIR / "launch.bat").resolve())
+    safe_target = target.replace("'", "''")
+    safe_dir = str(BASE_DIR).replace("'", "''")
+    try:
+        subprocess.Popen(
+            [
+                "powershell",
+                "-NoProfile",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                f"Start-Sleep -Milliseconds 600; Start-Process -FilePath '{safe_target}' -WorkingDirectory '{safe_dir}' -Verb RunAs",
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=CREATE_NO_WINDOW,
+        )
+        return True, "Relaunching as Administrator..."
+    except Exception as exc:
+        return False, str(exc)
+
+
+# Native Windows window controls for frameless WebView2 mode
 _drag_lock = threading.Lock()
 _drag_state: dict[str, Any] | None = None
 
@@ -2465,6 +2500,32 @@ def _find_win_hwnd() -> int:
     if os.name != "nt":
         return 0
     u32 = ctypes.windll.user32
+    found_hwnd = [0]
+
+    # Prefer the real WinForms host window (avoids matching browser tabs with the same title)
+    EnumProc = ctypes.WINFUNCTYPE(ctypes.wintypes.BOOL, ctypes.wintypes.HWND, ctypes.wintypes.LPARAM)
+    u32.GetWindowTextW.argtypes = [ctypes.wintypes.HWND, ctypes.c_wchar_p, ctypes.c_int]
+    u32.GetClassNameW.argtypes = [ctypes.wintypes.HWND, ctypes.c_wchar_p, ctypes.c_int]
+    u32.IsWindowVisible.argtypes = [ctypes.wintypes.HWND]
+
+    def cb(hwnd, _):
+        if not u32.IsWindowVisible(hwnd):
+            return True
+        tbuf = ctypes.create_unicode_buffer(128)
+        u32.GetWindowTextW(hwnd, tbuf, 128)
+        if tbuf.value == "Bonjohr Optimizer":
+            cbuf = ctypes.create_unicode_buffer(128)
+            u32.GetClassNameW(hwnd, cbuf, 128)
+            if cbuf.value.startswith("WindowsForms10"):
+                found_hwnd[0] = int(hwnd)
+                return False
+            if not found_hwnd[0]:
+                found_hwnd[0] = int(hwnd)
+        return True
+
+    u32.EnumWindows(EnumProc(cb), 0)
+    if found_hwnd[0]:
+        return found_hwnd[0]
     u32.FindWindowW.argtypes = [ctypes.wintypes.LPCWSTR, ctypes.wintypes.LPCWSTR]
     u32.FindWindowW.restype = ctypes.wintypes.HWND
     return int(u32.FindWindowW(None, "Bonjohr Optimizer") or 0)
@@ -2807,23 +2868,41 @@ class BonjohrWinHandler(BaseHTTPRequestHandler):
             self.send_json({"ok": True})
         elif path == "/api/storage/delete":
             paths = body.get("paths", [])
+            downloads_root = (HOME / "Downloads").resolve()
             freed, removed, errors = 0, 0, []
             for raw in paths if isinstance(paths, list) else []:
-                p = Path(str(raw))
-                if "digitalzen" in str(p).lower() or "bonjohr" in str(p).lower():
-                    errors.append(f"Protected: {p}")
+                try:
+                    p = Path(str(raw))
+                    if p.is_symlink():
+                        errors.append(f"Refused symlink: {p}")
+                        continue
+                    resolved = p.resolve()
+                except OSError as exc:
+                    errors.append(str(exc))
+                    continue
+                low_p = str(resolved).lower()
+                if "digitalzen" in low_p or "bonjohr" in low_p:
+                    errors.append(f"Protected: {resolved}")
+                    continue
+                if resolved == downloads_root or downloads_root not in resolved.parents:
+                    errors.append(f"Refused outside Downloads: {resolved}")
                     continue
                 try:
-                    sz = dir_size(p) if p.exists() else 0
-                    if p.is_file():
-                        p.unlink(missing_ok=True)
-                    elif p.is_dir():
-                        shutil.rmtree(p)
+                    sz = dir_size(resolved) if resolved.exists() else 0
+                    if resolved.is_file():
+                        resolved.unlink(missing_ok=True)
+                    elif resolved.is_dir():
+                        shutil.rmtree(resolved)
                     freed += sz
                     removed += 1
                 except OSError as exc:
                     errors.append(str(exc))
             self.send_json({"ok": not errors, "removed": removed, "freed_human": format_bytes(freed), "errors": errors})
+        elif path == "/api/app/relaunch-admin":
+            ok, msg = _relaunch_as_admin()
+            self.send_json({"ok": ok, "message": msg}, status=200 if ok else 500)
+            if ok:
+                threading.Thread(target=self.server.shutdown, daemon=True).start()
         elif path == "/api/cleanup/orphans-delete":
             paths = body.get("paths", [])
             allowed = {i["path"]: i for i in scan_orphan_leftovers()}
