@@ -419,26 +419,12 @@
         <div class="card">
           <div class="card-head">
             <div class="tab-group" id="storageTabs">
-              <button class="tab active" data-st-tab="analyzer">Disk Analyzer</button>
-              <button class="tab" data-st-tab="downloads">Downloads &amp; Duplicates</button>
+              <button class="tab active" data-st-tab="downloads">Downloads &amp; Duplicates</button>
               <button class="tab" data-st-tab="orphans">Orphan Leftovers</button>
             </div>
-            <div class="btn-row" id="storageRoots"></div>
           </div>
 
-          <div class="st-panel active" id="st-analyzer">
-            <div class="st-toolbar">
-              <button class="btn-secondary" id="btnStUp">← Up</button>
-              <span class="mono st-path" id="stCurrentPath">—</span>
-              <button class="btn-secondary" id="btnStRescan">Rescan</button>
-            </div>
-            <div style="margin-top:12px">
-              <h3 style="margin-bottom:8px">Largest Files</h3>
-              <div class="picker-list st-list" id="stFiles"><div class="muted">Scanning…</div></div>
-            </div>
-          </div>
-
-          <div class="st-panel" id="st-downloads">
+          <div class="st-panel active" id="st-downloads">
             <div class="card-head compact">
               <span class="chip" id="dlSummaryChip">Not scanned yet</span>
               <div class="btn-row">

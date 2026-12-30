@@ -311,7 +311,7 @@ function switchView(view) {
   api("/api/discord/activity", { method: "POST", body: JSON.stringify({ label: title }) }).catch(() => {});
 
   if (view === "cleanup" && cleanupItems.length === 0) loadCleanup();
-  if (view === "storage") loadStorageAnalyze();
+  if (view === "storage" && document.getElementById("dlSummaryChip").textContent === "Not scanned yet") loadDownloadsScan();
   if (view === "boost") {
     loadGameModeApps();
     loadDnsStatus();
@@ -1597,9 +1597,6 @@ document.querySelectorAll("[data-dns-preset]").forEach((btn) =>
 );
 
 // Storage Tools
-let stCurrentPath = "";
-let stParentPath = "";
-
 document.getElementById("storageTabs").addEventListener("click", (e) => {
   const tab = e.target.closest("[data-st-tab]");
   if (!tab) return;
@@ -1608,82 +1605,6 @@ document.getElementById("storageTabs").addEventListener("click", (e) => {
   document.querySelectorAll(".st-panel").forEach((p) => p.classList.toggle("active", p.id === `st-${target}`));
   if (target === "downloads" && document.getElementById("dlSummaryChip").textContent === "Not scanned yet") loadDownloadsScan();
   if (target === "orphans" && document.getElementById("orphanSummaryChip").textContent === "Not scanned yet") loadOrphans();
-});
-
-async function loadStorageAnalyze(path = stCurrentPath) {
-  const fiHost = document.getElementById("stFiles");
-  fiHost.innerHTML = `<div class="muted">Scanning files…</div>`;
-  try {
-    const data = await api("/api/storage/analyze", { method: "POST", body: JSON.stringify({ path }) });
-    stCurrentPath = data.path;
-    stParentPath = data.parent || "";
-    document.getElementById("stCurrentPath").textContent = data.path;
-    document.getElementById("btnStUp").disabled = !stParentPath;
-
-    const rootsHost = document.getElementById("storageRoots");
-    rootsHost.innerHTML = (data.roots || [])
-      .map((r) => `<button class="btn-ghost-sm" data-st-root="${escapeHtml(r.path)}">${escapeHtml(r.label)}</button>`)
-      .join("");
-
-    const items = data.files || [];
-    if (!items.length) {
-      fiHost.innerHTML = `<div class="muted">No files found in this folder.</div>`;
-      return;
-    }
-    fiHost.innerHTML = items
-      .map(
-        (it) => `<div class="st-row">
-          <div class="st-row-info">
-            <strong title="${escapeHtml(it.path)}">${escapeHtml(it.name)}</strong>
-            <span>${escapeHtml(it.size_human)}</span>
-          </div>
-          <div class="btn-row">
-            <button class="btn-ghost-sm btn-xs" data-st-open="${escapeHtml(it.path)}">Open</button>
-            ${it.safe_delete ? `<button class="btn-danger btn-xs" data-st-del="${escapeHtml(it.path)}" data-st-name="${escapeHtml(it.name)}">Trash</button>` : ""}
-          </div>
-        </div>`
-      )
-      .join("");
-  } catch (err) {
-    fiHost.innerHTML = `<div class="muted">Error: ${escapeHtml(err.message)}</div>`;
-  }
-}
-
-document.getElementById("btnStUp").addEventListener("click", () => {
-  if (stParentPath) loadStorageAnalyze(stParentPath);
-});
-document.getElementById("btnStRescan").addEventListener("click", () => loadStorageAnalyze(stCurrentPath));
-document.getElementById("storageRoots").addEventListener("click", (e) => {
-  const b = e.target.closest("[data-st-root]");
-  if (b) loadStorageAnalyze(b.dataset.stRoot);
-});
-document.getElementById("st-analyzer").addEventListener("click", async (e) => {
-  const enter = e.target.closest("[data-st-enter]");
-  if (enter) {
-    loadStorageAnalyze(enter.dataset.stEnter);
-    return;
-  }
-  const open = e.target.closest("[data-st-open]");
-  if (open) {
-    api("/api/storage/open", { method: "POST", body: JSON.stringify({ path: open.dataset.stOpen }) }).catch((err) => toast(err.message, "err"));
-    return;
-  }
-  const del = e.target.closest("[data-st-del]");
-  if (del) {
-    const p = del.dataset.stDel;
-    const name = del.dataset.stName;
-    openConfirm({
-      title: `Move ${name} to Trash?`,
-      desc: "Moves this item to your Trash (or deletes on Windows).",
-      cmd: p,
-      confirmLabel: "Move to Trash",
-      onConfirm: async () => {
-        const res = await api("/api/storage/delete", { method: "POST", body: JSON.stringify({ paths: [p] }) });
-        toast(res.ok ? `Moved ${name} (${res.freed_human}).` : (res.errors || []).join(", "), res.ok ? "ok" : "err");
-        loadStorageAnalyze(stCurrentPath);
-      },
-    });
-  }
 });
 
 async function loadDownloadsScan() {
