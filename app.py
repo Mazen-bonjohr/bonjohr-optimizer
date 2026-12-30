@@ -33,16 +33,15 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = (BASE_DIR / "web").resolve()
 AUTH_TOKEN = secrets.token_urlsafe(24)
 
-APP_VERSION = "1.5.0"
-APP_VERSION_LABEL = "v1.5"
+APP_VERSION = "1.6.0"
+APP_VERSION_LABEL = "v1.6"
 APP_CHANGELOG = [
-    "Added DNS & Ping Benchmark (Cloudflare, Google, Quad9, OpenDNS) with one-click Benchmark Fastest",
-    "Added Scheduled Auto-Clean (Daily / Weekly background temp cleanup)",
-    "Added Startup Impact badges (High / Medium / Low) and Windows + Add App startup picker",
-    "Added Health & Apps Backup Snapshot export (JSON)",
-    "Added optional Christmas & Snowfall, Ramadan Gold, Midnight OLED, and Matrix themes + Glass Opacity slider",
-    "Added optional macOS traffic-lights window buttons (minimalist mode) and persistent Ignore/Restore in App Update",
-    "Hardened Windows storage delete, pruned finished background jobs, and added Restart as Admin, Overview sparklines & update badge",
+    "Added System Health Score (0-100) + one-click Fix All & Before/After optimization summary card",
+    "Added Port Killer tab in Task Manager with system process protection",
+    "Added Hardware Specs card (CPU, RAM, GPU, Motherboard, Storage) with one-click Copy Specs",
+    "Added Network Ping Stability test (10-packet avg, min/max, jitter & packet loss %)",
+    "Added Cross-Platform Profile Export/Import (Windows <-> Bazzite) and persistent settings.json UI storage",
+    "Added Before/After summary for Game Mode Boost & DNS Benchmark plus official NVIDIA Driver download shortcut",
 ]
 
 APP_CFG_PATH = HOME / ".config" / "bonjohr-optimizer" / "settings.json"
@@ -2606,6 +2605,82 @@ def execute_dns_switch_job(job_id: str, preset: str) -> None:
         finish_job(job_id, "error", {"exit_code": rc})
 
 
+def _get_hardware_specs_uncached() -> dict[str, Any]:
+    cpu = "Unknown CPU"
+    try:
+        for line in Path("/proc/cpuinfo").read_text(encoding="utf-8", errors="ignore").splitlines():
+            if line.lower().startswith("model name") and ":" in line:
+                cpu = line.split(":", 1)[1].strip()
+                break
+    except OSError:
+        pass
+    board = "Unknown"
+    for p in ("/sys/devices/virtual/dmi/id/board_vendor", "/sys/devices/virtual/dmi/id/board_name"):
+        pass
+    try:
+        v = Path("/sys/devices/virtual/dmi/id/board_vendor").read_text(encoding="utf-8", errors="ignore").strip()
+        n = Path("/sys/devices/virtual/dmi/id/board_name").read_text(encoding="utf-8", errors="ignore").strip()
+        if v or n:
+            board = f"{v} {n}".strip()
+    except OSError:
+        pass
+    gpu = read_gpu()
+    gpu_str = f"{gpu['name']} ({gpu['vram_total_mb']} MB VRAM · Driver {gpu['driver']})" if gpu else "No NVIDIA GPU detected"
+    storage = ", ".join(f"{d['name']} ({format_bytes(d['total'])})" for d in get_all_disks())
+    return {
+        "cpu": cpu,
+        "gpu": gpu_str,
+        "gpu_driver": gpu["driver"] if gpu else "",
+        "ram": format_bytes(read_meminfo()["total"]),
+        "motherboard": board,
+        "storage": storage,
+        "os": get_os_summary().get("os", "Bazzite Linux"),
+    }
+
+
+def get_hardware_specs() -> dict[str, Any]:
+    return get_cached("hw_specs", 60.0, _get_hardware_specs_uncached)
+
+
+def _run_ping_series(host: str, count: int = 10) -> dict[str, Any]:
+    rc, out, _ = run_cmd(["ping", "-c", str(count), "-W", "1", host], timeout=count * 2 + 4)
+    times = [float(x) for x in re.findall(r"time=([0-9.]+)\s*ms", out or "", re.IGNORECASE)]
+    lost_m = re.search(r"([0-9.]+)%\s*packet loss", out or "", re.IGNORECASE)
+    loss_pct = float(lost_m.group(1)) if lost_m else (100.0 if not times else round(((count - len(times)) / count) * 100.0, 1))
+    if not times:
+        return {"host": host, "avg_ms": None, "min_ms": None, "max_ms": None, "jitter_ms": None, "loss_pct": loss_pct}
+    diffs = [abs(times[i] - times[i - 1]) for i in range(1, len(times))]
+    jitter = round(sum(diffs) / len(diffs), 1) if diffs else 0.0
+    return {
+        "host": host,
+        "avg_ms": round(sum(times) / len(times), 1),
+        "min_ms": round(min(times), 1),
+        "max_ms": round(max(times), 1),
+        "jitter_ms": jitter,
+        "loss_pct": loss_pct,
+    }
+
+
+def execute_ping_stability_job(job_id: str) -> None:
+    append_job_log(job_id, "Sending 10 ping packets to 1.1.1.1 and 8.8.8.8...")
+    results = {}
+    def probe(label: str, ip: str) -> None:
+        results[label] = _run_ping_series(ip, count=10)
+    t1 = threading.Thread(target=probe, args=("cloudflare", "1.1.1.1"), daemon=True)
+    t2 = threading.Thread(target=probe, args=("google", "8.8.8.8"), daemon=True)
+    t1.start(); t2.start(); t1.join(); t2.join()
+    for label in ("cloudflare", "google"):
+        r = results[label]
+        if r["avg_ms"] is None:
+            append_job_log(job_id, f"{label.capitalize():10s} ({r['host']}): TIMEOUT · {r['loss_pct']:.0f}% packet loss")
+        else:
+            append_job_log(
+                job_id,
+                f"{label.capitalize():10s} ({r['host']}): avg {r['avg_ms']} ms · min {r['min_ms']} / max {r['max_ms']} ms · jitter {r['jitter_ms']} ms · loss {r['loss_pct']:.0f}%",
+            )
+    finish_job(job_id, "done", results)
+
+
 def execute_dns_benchmark_job(job_id: str) -> None:
     append_job_log(job_id, "Benchmarking public DNS resolvers in parallel...")
     pings = _parallel_dns_pings()
@@ -3139,6 +3214,8 @@ class BonjohrHandler(BaseHTTPRequestHandler):
             self.send_json(get_dns_status())
         elif path == "/api/network/ports":
             self.send_json({"items": get_active_ports()})
+        elif path == "/api/hardware/specs":
+            self.send_json(get_hardware_specs())
         elif path == "/api/storage/downloads-scan":
             self.send_json(scan_downloads_and_dupes())
         elif path == "/api/cleanup/orphans":
@@ -3485,6 +3562,10 @@ class BonjohrHandler(BaseHTTPRequestHandler):
         elif path == "/api/network/dns-benchmark":
             job_id = create_job("Benchmark & Apply Fastest DNS", "ping 1.1.1.1 / 8.8.8.8 / 9.9.9.9 / 208.67.222.222")
             threading.Thread(target=execute_dns_benchmark_job, args=(job_id,), daemon=True).start()
+            self.send_json({"job_id": job_id})
+        elif path == "/api/network/stability":
+            job_id = create_job("Ping Stability & Packet Loss Test", "ping -c 10 1.1.1.1 & 8.8.8.8")
+            threading.Thread(target=execute_ping_stability_job, args=(job_id,), daemon=True).start()
             self.send_json({"job_id": job_id})
 
         elif path == "/api/network/optimize":

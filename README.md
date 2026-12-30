@@ -1,4 +1,4 @@
-# Bonjohr Optimizer (Bazzite & Windows Edition · v1.5)
+# Bonjohr Optimizer (Bazzite & Windows Edition · v1.6)
 
 A lightweight, **zero-dependency** (Python 3 stdlib + shared HTML/CSS/JS UI) desktop optimizer built for **both Bazzite (Linux) and Windows**, synced through the same GitHub repository.
 

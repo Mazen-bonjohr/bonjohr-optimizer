@@ -37,7 +37,7 @@
         </div>
         <div>
           <div class="brand-name">BONJOHR <span>OPT</span></div>
-          <div class="brand-sub">Bazzite Optimizer · <span id="brandVersion">v1.5</span></div>
+          <div class="brand-sub">Bazzite Optimizer · <span id="brandVersion">v1.6</span></div>
         </div>
       </div>
 
@@ -180,7 +180,10 @@
           <div class="card">
             <div class="card-head">
               <h2>GPU Telemetry</h2>
-              <span class="chip" id="gpuDriverChip">Driver —</span>
+              <div class="btn-row">
+                <span class="chip" id="gpuDriverChip">Driver —</span>
+                <button class="btn-ghost-sm" id="btnGpuDriverCheck" style="padding:3px 9px;font-size:11px">Check Driver</button>
+              </div>
             </div>
             <div class="kv-grid" id="gpuDetails">
               <div class="kv"><span>Model</span><strong id="gpuName">—</strong></div>
@@ -357,6 +360,7 @@
             </div>
             <div class="btn-row">
               <span class="chip" id="dnsConnChip">DNS: —</span>
+              <button class="btn-secondary" id="btnPingStability">Ping Stability</button>
               <button class="btn-secondary" id="btnBenchmarkDns">Benchmark Fastest</button>
               <button class="btn-primary" id="btnOptimizeInternet">Optimize Internet</button>
             </div>
@@ -651,6 +655,21 @@
           </div>
           <pre class="mini-pre" id="hlOstree">Loading…</pre>
         </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Hardware Specs</h2>
+            <button class="btn-secondary" id="btnCopySpecs">Copy Specs</button>
+          </div>
+          <div class="kv-grid">
+            <div class="kv"><span>CPU</span><strong id="specCpu">—</strong></div>
+            <div class="kv"><span>GPU</span><strong id="specGpu">—</strong></div>
+            <div class="kv"><span>Memory (RAM)</span><strong id="specRam">—</strong></div>
+            <div class="kv"><span>Motherboard</span><strong id="specBoard">—</strong></div>
+            <div class="kv"><span>Storage</span><strong id="specStorage">—</strong></div>
+            <div class="kv"><span>Operating System</span><strong id="specOs">—</strong></div>
+          </div>
+        </div>
       </section>
 
       <!-- SETTINGS -->
@@ -863,12 +882,12 @@
               </div>
               <div class="btn-row">
                 <span class="chip" id="githubStatusChip">GitHub: Not linked</span>
-                <span class="chip emerald-chip" id="appVersionBadge">v1.5</span>
+                <span class="chip emerald-chip" id="appVersionBadge">v1.6</span>
               </div>
             </div>
             <div class="update-box">
               <div class="update-status-row">
-                <strong id="appUpdateHeadline">Bonjohr Optimizer v1.5</strong>
+                <strong id="appUpdateHeadline">Bonjohr Optimizer v1.6</strong>
                 <div class="btn-row">
                   <button class="btn-secondary" id="btnCheckProgramUpdate">Check Updates</button>
                   <button class="btn-primary" id="btnSelfUpdate">Update Now</button>

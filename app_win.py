@@ -40,16 +40,16 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = (BASE_DIR / "web").resolve()
 AUTH_TOKEN = secrets.token_urlsafe(24)
 
-APP_VERSION = "1.5.0"
-APP_VERSION_LABEL = "v1.5"
+APP_VERSION = "1.6.0"
+APP_VERSION_LABEL = "v1.6"
 APP_CHANGELOG = [
-    "Added DNS & Ping Benchmark (Cloudflare, Google, Quad9, OpenDNS) with one-click Benchmark Fastest",
-    "Added Scheduled Auto-Clean (Daily / Weekly background temp cleanup)",
-    "Added Startup Impact badges (High / Medium / Low) and Windows + Add App startup picker",
-    "Added Health & Apps Backup Snapshot export (JSON)",
-    "Added optional Christmas & Snowfall, Ramadan Gold, Midnight OLED, and Matrix themes + Glass Opacity slider",
-    "Added optional macOS traffic-lights window buttons (minimalist mode) and persistent Ignore/Restore in App Update",
-    "Hardened Windows storage delete, pruned finished background jobs, and added Restart as Admin, Overview sparklines & update badge",
+    "Added System Health Score (0-100) + one-click Fix All & Before/After optimization summary card",
+    "Added Port Killer tab in Task Manager with svchost/explorer protection",
+    "Added Hardware Specs card (CPU, RAM speed/sticks, GPU, Motherboard, Storage) with one-click Copy Specs",
+    "Added Network Ping Stability test (10-packet avg, min/max, jitter & packet loss %)",
+    "Added Windows-only Essential Runtimes installer section inside App Update",
+    "Added Cross-Platform Profile Export/Import (Windows <-> Bazzite) and persistent settings.json UI storage",
+    "Added Before/After summary for Game Mode Boost & DNS Benchmark plus official NVIDIA Driver download shortcut",
 ]
 
 LOCALAPPDATA = Path(os.environ.get("LOCALAPPDATA") or (HOME / "AppData" / "Local"))
@@ -874,6 +874,7 @@ def get_stats() -> dict[str, Any]:
 _WIN_PROTECTED_NAMES = {
     "system", "idle", "system idle process", "csrss", "wininit",
     "services", "lsass", "smss", "winlogon", "dwm", "registry", "memory compression",
+    "svchost", "explorer", "spoolsv", "dashost",
     "bonjohr optimizer", "msedgewebview2",
 }
 
@@ -2591,6 +2592,102 @@ def execute_dns_switch_job(job_id: str, preset: str) -> None:
     finish_job(job_id, "done" if rc == 0 else "error")
 
 
+def _get_hardware_specs_uncached() -> dict[str, Any]:
+    cpu = platform.processor() or "Unknown CPU"
+    board = "Unknown"
+    ram_info = f"{format_bytes(read_meminfo()['total'])}"
+    storage = ", ".join(f"{d['name']} ({format_bytes(d['total'])})" for d in get_all_disks())
+    gpu = read_gpu()
+    gpu_str = f"{gpu['name']} ({gpu['vram_total_mb']} MB VRAM · Driver {gpu['driver']})" if gpu else "No NVIDIA GPU detected"
+
+    ps_script = (
+        "$cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1).Name; "
+        "$bb = Get-CimInstance Win32_BaseBoard | Select-Object -First 1; "
+        "$mems = @(Get-CimInstance Win32_PhysicalMemory); "
+        "$mCount = $mems.Count; "
+        "$mSpeed = ($mems | Select-Object -First 1).Speed; "
+        "$mType = ($mems | Select-Object -First 1).SMBIOSMemoryType; "
+        "$disks = @(Get-PhysicalDisk | Select-Object -ExpandProperty FriendlyName); "
+        "@{cpu=$cpu; board=\"$($bb.Manufacturer) $($bb.Product)\"; ramCount=$mCount; ramSpeed=$mSpeed; ramType=$mType; disks=$disks} | ConvertTo-Json -Compress"
+    )
+    rc, out, _ = run_ps(ps_script, timeout=10)
+    if rc == 0 and out:
+        try:
+            d = json.loads(out)
+            if d.get("cpu"):
+                cpu = str(d["cpu"]).strip()
+            if d.get("board") and str(d["board"]).strip():
+                board = str(d["board"]).strip()
+            ddr_map = {24: "DDR3", 26: "DDR4", 34: "DDR5"}
+            ddr = ddr_map.get(int(d.get("ramType") or 0), "")
+            spd = int(d.get("ramSpeed") or 0)
+            cnt = int(d.get("ramCount") or 0)
+            parts = [format_bytes(read_meminfo()["total"])]
+            if ddr:
+                parts.append(ddr)
+            if spd:
+                parts.append(f"{spd} MHz")
+            if cnt:
+                parts.append(f"({cnt} stick{'s' if cnt != 1 else ''})")
+            ram_info = " ".join(parts)
+            if isinstance(d.get("disks"), list) and d["disks"]:
+                storage = ", ".join(str(x).strip() for x in d["disks"] if x)
+        except Exception:
+            pass
+    return {
+        "cpu": cpu,
+        "gpu": gpu_str,
+        "gpu_driver": gpu["driver"] if gpu else "",
+        "ram": ram_info,
+        "motherboard": board,
+        "storage": storage,
+        "os": get_health().get("rpm_ostree", platform.platform()),
+    }
+
+
+def get_hardware_specs() -> dict[str, Any]:
+    return get_cached("hw_specs", 60.0, _get_hardware_specs_uncached)
+
+
+def _run_ping_series(host: str, count: int = 10) -> dict[str, Any]:
+    rc, out, _ = run_cmd(["ping", "-n", str(count), "-w", "1000", host], timeout=count * 2 + 4)
+    times = [float(x) for x in re.findall(r"time[=<]([0-9.]+)\s*ms", out or "", re.IGNORECASE)]
+    lost_m = re.search(r"Lost\s*=\s*(\d+)\s*\((\d+)%", out or "", re.IGNORECASE)
+    loss_pct = float(lost_m.group(2)) if lost_m else (100.0 if not times else round(((count - len(times)) / count) * 100.0, 1))
+    if not times:
+        return {"host": host, "avg_ms": None, "min_ms": None, "max_ms": None, "jitter_ms": None, "loss_pct": loss_pct}
+    diffs = [abs(times[i] - times[i - 1]) for i in range(1, len(times))]
+    jitter = round(sum(diffs) / len(diffs), 1) if diffs else 0.0
+    return {
+        "host": host,
+        "avg_ms": round(sum(times) / len(times), 1),
+        "min_ms": round(min(times), 1),
+        "max_ms": round(max(times), 1),
+        "jitter_ms": jitter,
+        "loss_pct": loss_pct,
+    }
+
+
+def execute_ping_stability_job(job_id: str) -> None:
+    append_job_log(job_id, "Sending 10 ping packets to 1.1.1.1 and 8.8.8.8...")
+    results = {}
+    def probe(label: str, ip: str) -> None:
+        results[label] = _run_ping_series(ip, count=10)
+    t1 = threading.Thread(target=probe, args=("cloudflare", "1.1.1.1"), daemon=True)
+    t2 = threading.Thread(target=probe, args=("google", "8.8.8.8"), daemon=True)
+    t1.start(); t2.start(); t1.join(); t2.join()
+    for label in ("cloudflare", "google"):
+        r = results[label]
+        if r["avg_ms"] is None:
+            append_job_log(job_id, f"{label.capitalize():10s} ({r['host']}): TIMEOUT · {r['loss_pct']:.0f}% packet loss")
+        else:
+            append_job_log(
+                job_id,
+                f"{label.capitalize():10s} ({r['host']}): avg {r['avg_ms']} ms · min {r['min_ms']} / max {r['max_ms']} ms · jitter {r['jitter_ms']} ms · loss {r['loss_pct']:.0f}%",
+            )
+    finish_job(job_id, "done", results)
+
+
 def execute_dns_benchmark_job(job_id: str) -> None:
     append_job_log(job_id, "Benchmarking public DNS resolvers in parallel...")
     pings = _parallel_dns_pings()
@@ -2957,6 +3054,8 @@ class BonjohrWinHandler(BaseHTTPRequestHandler):
             self.send_json(get_dns_status())
         elif path == "/api/network/ports":
             self.send_json({"items": get_active_ports()})
+        elif path == "/api/hardware/specs":
+            self.send_json(get_hardware_specs())
         elif path == "/api/storage/downloads-scan":
             self.send_json(scan_downloads_and_dupes())
         elif path == "/api/cleanup/orphans":
@@ -3173,6 +3272,10 @@ class BonjohrWinHandler(BaseHTTPRequestHandler):
         elif path == "/api/network/dns-benchmark":
             job_id = create_job("Benchmark & Apply Fastest DNS", "ping 1.1.1.1 / 8.8.8.8 / 9.9.9.9 / 208.67.222.222")
             threading.Thread(target=execute_dns_benchmark_job, args=(job_id,), daemon=True).start()
+            self.send_json({"job_id": job_id})
+        elif path == "/api/network/stability":
+            job_id = create_job("Ping Stability & Packet Loss Test", "ping -n 10 1.1.1.1 & 8.8.8.8")
+            threading.Thread(target=execute_ping_stability_job, args=(job_id,), daemon=True).start()
             self.send_json({"job_id": job_id})
         elif path == "/api/network/optimize":
             job_id = create_job("Optimize Internet", "ipconfig /flushdns + latency check")

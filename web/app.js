@@ -354,6 +354,7 @@ function switchView(view) {
   if (view === "tweaks") {
     loadTweaks();
     loadHealth();
+    loadHardwareSpecs();
   }
   if (view === "settings") {
     loadAppSettings();
@@ -1290,9 +1291,52 @@ document.getElementById("btnScanCleanup").addEventListener("click", loadCleanup)
 document.getElementById("btnRunCleanup").addEventListener("click", runSelectedCleanup);
 document.getElementById("btnRefreshApps").addEventListener("click", loadApps);
 document.getElementById("appSearch").addEventListener("input", renderApps);
+let _lastSpecs = null;
+async function loadHardwareSpecs() {
+  try {
+    const sp = await api("/api/hardware/specs");
+    _lastSpecs = sp;
+    const set = (id, v) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = v || "—";
+    };
+    set("specCpu", sp.cpu);
+    set("specGpu", sp.gpu);
+    set("specRam", sp.ram);
+    set("specBoard", sp.motherboard);
+    set("specStorage", sp.storage);
+    set("specOs", sp.os);
+  } catch {}
+}
+
+document.getElementById("btnCopySpecs")?.addEventListener("click", async () => {
+  if (!_lastSpecs) await loadHardwareSpecs();
+  if (!_lastSpecs) return;
+  const txt = [
+    "PC Specs (Bonjohr Optimizer)",
+    `• CPU: ${_lastSpecs.cpu || "—"}`,
+    `• GPU: ${_lastSpecs.gpu || "—"}`,
+    `• RAM: ${_lastSpecs.ram || "—"}`,
+    `• Motherboard: ${_lastSpecs.motherboard || "—"}`,
+    `• Storage: ${_lastSpecs.storage || "—"}`,
+    `• OS: ${_lastSpecs.os || "—"}`,
+  ].join("\n");
+  try {
+    await navigator.clipboard.writeText(txt);
+    toast("Hardware specs copied!", "ok");
+  } catch {
+    toast("Could not copy specs.", "err");
+  }
+});
+
+document.getElementById("btnGpuDriverCheck")?.addEventListener("click", () => {
+  window.open("https://www.nvidia.com/Download/index.aspx", "_blank");
+});
+
 document.getElementById("btnRefreshHealth").addEventListener("click", () => {
   loadTweaks();
   loadHealth();
+  loadHardwareSpecs();
 });
 
 document.querySelectorAll(".tab").forEach((tab) =>
@@ -2278,13 +2322,24 @@ document.getElementById("btnRunGameMode").addEventListener("click", async () => 
     });
   });
   try {
+    const beforeRam = lastStats?.memory?.used_pct ?? null;
+    const isWin = window.__platformMeta?.platform === "windows";
     const res = await api("/api/gamemode/run", {
       method: "POST",
       body: JSON.stringify({ power_profile, trim_ram, flush_dns, close_pids }),
     });
-    pollJob(res.job_id, () => {
-      refreshStats();
+    pollJob(res.job_id, async () => {
+      await refreshStats();
       loadGameModeApps();
+      const afterRam = lastStats?.memory?.used_pct ?? beforeRam;
+      const rows = [];
+      if (beforeRam !== null && afterRam !== null) {
+        rows.push({ label: "RAM Usage", value: `${beforeRam.toFixed(1)}% → ${afterRam.toFixed(1)}%` });
+      }
+      if (power_profile) rows.push({ label: "Power Plan", value: isWin ? "Ultimate Performance" : "Gaming Performance" });
+      if (flush_dns) rows.push({ label: "DNS Cache", value: "Flushed ✓" });
+      if (close_pids.length) rows.push({ label: "Closed Apps", value: `${close_pids.length} proc(s)` });
+      showBeforeAfter("Game Mode Boost Complete", rows);
     });
   } catch (err) {
     toast(err.message, "err");
@@ -2312,11 +2367,54 @@ async function loadDnsStatus() {
   } catch {}
 }
 
+document.getElementById("btnPingStability")?.addEventListener("click", async () => {
+  const btn = document.getElementById("btnPingStability");
+  btn.disabled = true;
+  btn.textContent = "Testing…";
+  try {
+    const res = await api("/api/network/stability", { method: "POST", body: "{}" });
+    pollJob(res.job_id, (job) => {
+      btn.disabled = false;
+      btn.textContent = "Ping Stability";
+      const r = job?.result || {};
+      const fmtRow = (x) =>
+        x && x.avg_ms !== null
+          ? `${x.avg_ms} ms · jitter ${x.jitter_ms} ms · ${x.loss_pct}% loss`
+          : `Timeout · ${x?.loss_pct ?? 100}% loss`;
+      showBeforeAfter("Ping Stability Test (10 packets)", [
+        { label: "Cloudflare (1.1.1.1)", value: fmtRow(r.cloudflare) },
+        { label: "Google (8.8.8.8)", value: fmtRow(r.google) },
+      ]);
+      toast("Ping stability test finished!", "ok");
+    });
+  } catch (err) {
+    btn.disabled = false;
+    btn.textContent = "Ping Stability";
+    toast(err.message, "err");
+  }
+});
+
 document.getElementById("btnBenchmarkDns")?.addEventListener("click", async () => {
+  const btn = document.getElementById("btnBenchmarkDns");
+  btn.disabled = true;
   try {
     const res = await api("/api/network/dns-benchmark", { method: "POST", body: "{}" });
-    pollJob(res.job_id, () => loadDnsStatus());
+    pollJob(res.job_id, (job) => {
+      btn.disabled = false;
+      loadDnsStatus();
+      const logs = job?.logs || [];
+      const fastestLine = logs.find((ln) => ln.includes("Fastest:")) || "";
+      const rows = logs
+        .filter((ln) => ln.trim().match(/^(Cloudflare|Google|Quad9|OpenDNS)\b/i))
+        .map((ln) => {
+          const parts = ln.trim().split(":");
+          return { label: parts[0].trim(), value: (parts.slice(1).join(":") || "").trim() };
+        });
+      if (fastestLine) rows.unshift({ label: "Winner", value: fastestLine.replace(/.*Fastest:\s*/, "").replace(/\. Applying.*/, "") });
+      if (rows.length) showBeforeAfter("DNS Benchmark Complete", rows);
+    });
   } catch (err) {
+    btn.disabled = false;
     toast(err.message, "err");
   }
 });
