@@ -562,6 +562,43 @@ function renderApps() {
 
 let availableUpdates = [];
 let updatingAppIds = new Set();
+let showIgnoredUpdates = false;
+
+function loadIgnoredUpdates() {
+  try {
+    const arr = JSON.parse(localStorage.getItem("bonjohr_ignored_updates") || "[]");
+    return new Set(Array.isArray(arr) ? arr : []);
+  } catch {
+    return new Set();
+  }
+}
+
+let ignoredUpdateIds = loadIgnoredUpdates();
+
+function saveIgnoredUpdates() {
+  localStorage.setItem("bonjohr_ignored_updates", JSON.stringify([...ignoredUpdateIds]));
+}
+
+function getVisibleUpdates() {
+  return availableUpdates.filter((u) => !ignoredUpdateIds.has(u.id));
+}
+
+function syncUpdatesCounters() {
+  const activeCount = getVisibleUpdates().length;
+  const ignoredCount = availableUpdates.filter((u) => ignoredUpdateIds.has(u.id)).length;
+  const chip = document.getElementById("updTotalChip");
+  if (chip) {
+    chip.textContent = `${activeCount} update${activeCount === 1 ? "" : "s"}`;
+    chip.className = `chip ${activeCount ? "emerald-chip" : ""}`;
+  }
+  const ignBtn = document.getElementById("btnToggleIgnoredUpdates");
+  if (ignBtn) {
+    const totalSaved = Math.max(ignoredCount, ignoredUpdateIds.size);
+    ignBtn.classList.toggle("hidden", totalSaved === 0);
+    ignBtn.textContent = showIgnoredUpdates ? `Back to Updates (${activeCount})` : `Ignored (${ignoredCount || totalSaved})`;
+  }
+  syncNavUpdateBadge(activeCount);
+}
 
 async function checkUpdates() {
   const body = document.getElementById("updTableBody");
@@ -602,9 +639,7 @@ async function checkUpdates() {
       });
     }
     availableUpdates = list;
-    chip.textContent = `${list.length} update${list.length === 1 ? "" : "s"}`;
-    chip.className = `chip ${list.length ? "emerald-chip" : ""}`;
-    syncNavUpdateBadge(list.length);
+    syncUpdatesCounters();
     renderUpdatesTable();
   } catch (err) {
     chip.textContent = "Error";
@@ -617,23 +652,59 @@ function renderUpdatesTable() {
   const body = document.getElementById("updTableBody");
   if (!body) return;
   const q = (document.getElementById("updSearch")?.value || "").trim().toLowerCase();
-  const rows = availableUpdates.filter(
+  const baseRows = showIgnoredUpdates
+    ? availableUpdates.filter((u) => ignoredUpdateIds.has(u.id))
+    : getVisibleUpdates();
+  const rows = baseRows.filter(
     (u) => !q || u.name.toLowerCase().includes(q) || u.id.toLowerCase().includes(q)
   );
   if (!rows.length) {
-    body.innerHTML = `<tr><td colspan="5" class="muted">${availableUpdates.length ? "No matching updates." : "All apps are up to date!"}</td></tr>`;
+    if (showIgnoredUpdates) {
+      const savedOnly = [...ignoredUpdateIds].filter((id) => !availableUpdates.some((u) => u.id === id));
+      if (savedOnly.length && !q) {
+        body.innerHTML = savedOnly
+          .map(
+            (id) => `<tr>
+              <td class="muted">${escapeHtml(id)}</td>
+              <td class="mono">${escapeHtml(id)}</td>
+              <td class="muted">—</td>
+              <td class="muted">Up to date</td>
+              <td style="text-align:right">
+                <button class="btn-ghost-sm" style="padding:5px 10px;font-size:12px" data-upd-unignore="${escapeHtml(id)}">Restore</button>
+              </td>
+            </tr>`
+          )
+          .join("");
+        return;
+      }
+      body.innerHTML = `<tr><td colspan="5" class="muted">No ignored updates.</td></tr>`;
+    } else {
+      body.innerHTML = `<tr><td colspan="5" class="muted">${baseRows.length ? "No matching updates." : "All apps are up to date!"}</td></tr>`;
+    }
     return;
   }
   body.innerHTML = rows
     .map((u) => {
       const busy = updatingAppIds.has(u.id);
+      if (showIgnoredUpdates) {
+        return `<tr>
+          <td title="${escapeHtml(u.name)}"><strong>${escapeHtml(u.name)}</strong></td>
+          <td class="mono" title="${escapeHtml(u.id)}">${escapeHtml(u.id)}</td>
+          <td class="mono" title="${escapeHtml(u.current)}">${escapeHtml(u.current)}</td>
+          <td class="mono" title="${escapeHtml(u.version)}">${escapeHtml(u.version)}</td>
+          <td style="text-align:right">
+            <button class="btn-ghost-sm" style="padding:5px 10px;font-size:12px" data-upd-unignore="${escapeHtml(u.id)}" data-upd-name="${escapeHtml(u.name)}">Restore</button>
+          </td>
+        </tr>`;
+      }
       return `<tr>
         <td title="${escapeHtml(u.name)}"><strong>${escapeHtml(u.name)}</strong></td>
         <td class="mono" title="${escapeHtml(u.id)}">${escapeHtml(u.id)}</td>
         <td class="mono" title="${escapeHtml(u.current)}">${escapeHtml(u.current)}</td>
         <td class="mono" title="${escapeHtml(u.version)}" style="color:#10b981">${escapeHtml(u.version)}</td>
-        <td style="text-align:right">
-          <button class="btn-primary" style="padding:6px 12px;font-size:12.5px" data-upd-mgr="${escapeHtml(u.manager)}" data-upd-id="${escapeHtml(u.id)}" data-upd-name="${escapeHtml(u.name)}" ${busy ? "disabled" : ""}>${busy ? "Updating…" : "Update"}</button>
+        <td style="text-align:right;white-space:nowrap">
+          <button class="btn-ghost-sm" style="padding:5px 9px;font-size:12px;margin-right:4px" data-upd-ignore="${escapeHtml(u.id)}" data-upd-name="${escapeHtml(u.name)}" ${busy ? "disabled" : ""}>Ignore</button>
+          <button class="btn-primary" style="padding:6px 11px;font-size:12px" data-upd-mgr="${escapeHtml(u.manager)}" data-upd-id="${escapeHtml(u.id)}" data-upd-name="${escapeHtml(u.name)}" ${busy ? "disabled" : ""}>${busy ? "Updating…" : "Update"}</button>
         </td>
       </tr>`;
     })
@@ -1035,7 +1106,36 @@ document.querySelectorAll("[data-boost]").forEach((btn) =>
 
 document.getElementById("btnCheckUpdates").addEventListener("click", checkUpdates);
 document.getElementById("updSearch").addEventListener("input", renderUpdatesTable);
+document.getElementById("btnToggleIgnoredUpdates")?.addEventListener("click", () => {
+  showIgnoredUpdates = !showIgnoredUpdates;
+  syncUpdatesCounters();
+  renderUpdatesTable();
+});
+
 document.getElementById("updTableBody").addEventListener("click", async (e) => {
+  const ignBtn = e.target.closest("[data-upd-ignore]");
+  if (ignBtn) {
+    const id = ignBtn.dataset.updIgnore;
+    const name = ignBtn.dataset.updName || id;
+    ignoredUpdateIds.add(id);
+    saveIgnoredUpdates();
+    syncUpdatesCounters();
+    renderUpdatesTable();
+    toast(`Ignored ${name}.`, "info");
+    return;
+  }
+  const unignBtn = e.target.closest("[data-upd-unignore]");
+  if (unignBtn) {
+    const id = unignBtn.dataset.updUnignore;
+    const name = unignBtn.dataset.updName || id;
+    ignoredUpdateIds.delete(id);
+    saveIgnoredUpdates();
+    if (!ignoredUpdateIds.size) showIgnoredUpdates = false;
+    syncUpdatesCounters();
+    renderUpdatesTable();
+    toast(`Restored ${name}.`, "ok");
+    return;
+  }
   const btn = e.target.closest("[data-upd-id]");
   if (!btn) return;
   const { updMgr, updId, updName } = btn.dataset;
@@ -1051,13 +1151,8 @@ document.getElementById("updTableBody").addEventListener("click", async (e) => {
       updatingAppIds.delete(updId);
       if (job.status === "done") {
         availableUpdates = availableUpdates.filter((u) => u.id !== updId);
-        const chip = document.getElementById("updTotalChip");
-        if (chip) {
-          chip.textContent = `${availableUpdates.length} update${availableUpdates.length === 1 ? "" : "s"}`;
-          chip.className = `chip ${availableUpdates.length ? "emerald-chip" : ""}`;
-        }
+        syncUpdatesCounters();
         renderUpdatesTable();
-        syncNavUpdateBadge(availableUpdates.length);
         toast(`Updated ${updName}!`, "ok");
       } else {
         renderUpdatesTable();
@@ -2000,8 +2095,12 @@ restartStatsTimer();
 setTimeout(() => {
   api("/api/updates/check")
     .then((d) => {
-      const n = (d.flatpak?.length || 0) + (d.brew?.length || 0) + (d.system_has_update ? 1 : 0);
-      syncNavUpdateBadge(n);
+      const items = [
+        ...(d.flatpak || []).map((u) => u.id),
+        ...(d.brew || []).map((u) => u.id || u.name),
+        ...(d.system_has_update ? ["bazzite-os"] : []),
+      ];
+      syncNavUpdateBadge(items.filter((id) => !ignoredUpdateIds.has(id)).length);
     })
     .catch(() => {});
 }, 2500);

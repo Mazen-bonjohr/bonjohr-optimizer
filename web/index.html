@@ -493,6 +493,7 @@
             </div>
             <div class="btn-row">
               <span class="chip" id="updTotalChip">Not checked yet</span>
+              <button class="btn-ghost-sm hidden" id="btnToggleIgnoredUpdates">Ignored (0)</button>
               <input type="search" class="search-input" id="updSearch" placeholder="Search updates…" />
               <button class="btn-secondary" id="btnCheckUpdates">Check Updates</button>
             </div>
@@ -501,11 +502,11 @@
             <table class="apps-table">
               <thead>
                 <tr>
-                  <th style="width:28%">App</th>
-                  <th style="width:28%">Identifier</th>
+                  <th style="width:26%">App</th>
+                  <th style="width:23%">Identifier</th>
                   <th style="width:15%">Current</th>
                   <th style="width:15%">Available</th>
-                  <th style="width:14%;text-align:right">Action</th>
+                  <th style="width:21%;text-align:right">Action</th>
                 </tr>
               </thead>
               <tbody id="updTableBody">
