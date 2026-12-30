@@ -1611,9 +1611,7 @@ document.getElementById("storageTabs").addEventListener("click", (e) => {
 });
 
 async function loadStorageAnalyze(path = stCurrentPath) {
-  const fHost = document.getElementById("stFolders");
   const fiHost = document.getElementById("stFiles");
-  fHost.innerHTML = `<div class="muted">Scanning folders…</div>`;
   fiHost.innerHTML = `<div class="muted">Scanning files…</div>`;
   try {
     const data = await api("/api/storage/analyze", { method: "POST", body: JSON.stringify({ path }) });
@@ -1627,30 +1625,27 @@ async function loadStorageAnalyze(path = stCurrentPath) {
       .map((r) => `<button class="btn-ghost-sm" data-st-root="${escapeHtml(r.path)}">${escapeHtml(r.label)}</button>`)
       .join("");
 
-    const renderList = (items, host, isFolder) => {
-      if (!items.length) {
-        host.innerHTML = `<div class="muted">Empty.</div>`;
-        return;
-      }
-      host.innerHTML = items
-        .map(
-          (it) => `<div class="st-row">
-            <div class="st-row-info" ${isFolder ? `data-st-enter="${escapeHtml(it.path)}"` : ""}>
-              <strong title="${escapeHtml(it.path)}">${isFolder ? "📁 " : ""}${escapeHtml(it.name)}</strong>
-              <span>${escapeHtml(it.size_human)}</span>
-            </div>
-            <div class="btn-row">
-              <button class="btn-ghost-sm btn-xs" data-st-open="${escapeHtml(it.path)}">Open</button>
-              ${it.safe_delete ? `<button class="btn-danger btn-xs" data-st-del="${escapeHtml(it.path)}" data-st-name="${escapeHtml(it.name)}">Trash</button>` : ""}
-            </div>
-          </div>`
-        )
-        .join("");
-    };
-    renderList(data.folders || [], fHost, true);
-    renderList(data.files || [], fiHost, false);
+    const items = data.files || [];
+    if (!items.length) {
+      fiHost.innerHTML = `<div class="muted">No files found in this folder.</div>`;
+      return;
+    }
+    fiHost.innerHTML = items
+      .map(
+        (it) => `<div class="st-row">
+          <div class="st-row-info">
+            <strong title="${escapeHtml(it.path)}">${escapeHtml(it.name)}</strong>
+            <span>${escapeHtml(it.size_human)}</span>
+          </div>
+          <div class="btn-row">
+            <button class="btn-ghost-sm btn-xs" data-st-open="${escapeHtml(it.path)}">Open</button>
+            ${it.safe_delete ? `<button class="btn-danger btn-xs" data-st-del="${escapeHtml(it.path)}" data-st-name="${escapeHtml(it.name)}">Trash</button>` : ""}
+          </div>
+        </div>`
+      )
+      .join("");
   } catch (err) {
-    fHost.innerHTML = `<div class="muted">Error: ${escapeHtml(err.message)}</div>`;
+    fiHost.innerHTML = `<div class="muted">Error: ${escapeHtml(err.message)}</div>`;
   }
 }
 
