@@ -348,6 +348,7 @@ function switchView(view) {
     loadDnsStatus();
   }
   if (view === "apps" && installedApps.flatpak.length === 0 && installedApps.brew.length === 0) loadApps();
+  if (view === "updates" && window.__platformMeta?.platform === "windows") loadRuntimes();
   if (view === "taskmanager") loadTaskManager();
   if (view === "startup") loadStartupApps();
   if (view === "tweaks") {
@@ -736,6 +737,59 @@ function renderUpdatesTable() {
     })
     .join("");
 }
+
+let installingRuntimeIds = new Set();
+
+async function loadRuntimes() {
+  const host = document.getElementById("runtimesGrid");
+  if (!host || window.__platformMeta?.platform !== "windows") return;
+  try {
+    const data = await api("/api/runtimes/status");
+    const items = data.items || [];
+    host.innerHTML = items
+      .map((rt) => {
+        const busy = installingRuntimeIds.has(rt.id);
+        return `<div class="action-card" style="background:rgba(9,14,26,0.58);border:1px solid var(--border);border-radius:12px;padding:15px;display:flex;flex-direction:column;gap:8px">
+          <h3 style="margin:0;font-size:15px">${escapeHtml(rt.name)}</h3>
+          <div>
+            ${rt.installed
+              ? `<span class="chip emerald-chip">✓ Installed</span>`
+              : `<span class="chip">Not installed</span>`}
+          </div>
+          <p style="margin:0;font-size:12px;color:var(--muted);flex:1">${escapeHtml(rt.desc)}</p>
+          <button class="${rt.installed ? "btn-secondary" : "btn-primary"}" style="padding:7px 12px;font-size:12.5px;width:fit-content" data-rt-install="${escapeHtml(rt.id)}" data-rt-name="${escapeHtml(rt.name)}" ${busy ? "disabled" : ""}>${busy ? "Installing…" : (rt.installed ? "Install / Repair" : "Install")}</button>
+        </div>`;
+      })
+      .join("");
+  } catch (err) {
+    host.innerHTML = `<div class="muted">Failed to check runtimes: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+document.getElementById("btnRefreshRuntimes")?.addEventListener("click", loadRuntimes);
+document.getElementById("runtimesGrid")?.addEventListener("click", async (e) => {
+  const btn = e.target.closest("[data-rt-install]");
+  if (!btn) return;
+  const { rtInstall, rtName } = btn.dataset;
+  installingRuntimeIds.add(rtInstall);
+  btn.disabled = true;
+  btn.textContent = "Installing…";
+  try {
+    const res = await api("/api/runtimes/install", {
+      method: "POST",
+      body: JSON.stringify({ id: rtInstall }),
+    });
+    pollJob(res.job_id, (job) => {
+      installingRuntimeIds.delete(rtInstall);
+      toast(job.status === "done" ? `${rtName} finished!` : `${rtName} failed — check Activity Log.`, job.status === "done" ? "ok" : "err");
+      loadRuntimes();
+    });
+  } catch (err) {
+    installingRuntimeIds.delete(rtInstall);
+    toast(err.message, "err");
+    loadRuntimes();
+  }
+});
 
 async function loadTweaks() {
   try {
@@ -1687,6 +1741,10 @@ function applyPlatformMeta(meta) {
   const t2 = document.querySelector('[data-app-tab="brew"]');
   if (t1 && meta.apps_tab_1) t1.innerHTML = `${escapeHtml(meta.apps_tab_1)} <span id="countFlatpak">${escapeHtml(c1)}</span>`;
   if (t2 && meta.apps_tab_2) t2.innerHTML = `${escapeHtml(meta.apps_tab_2)} <span id="countBrew">${escapeHtml(c2)}</span>`;
+
+  // Windows-only Essential Runtimes section inside App Update
+  const rtCard = document.getElementById("runtimesCard");
+  if (rtCard) rtCard.classList.remove("hidden");
 
   // Startup Apps (Add App now supported on both Windows and Linux!)
   setText("#view-startup .card-head .hint", meta.startup_sub);

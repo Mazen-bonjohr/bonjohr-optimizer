@@ -1625,6 +1625,80 @@ def execute_app_remove_job(
     finish_job(job_id, "done" if rc == 0 else "error", {"removed": app_id, "leftovers_removed": removed, "exit_code": rc})
 
 
+def get_runtimes_status() -> list[dict[str, Any]]:
+    sys32 = Path(os.environ.get("WINDIR", r"C:\Windows")) / "System32"
+    # 1. Visual C++ AIO (2010-2022)
+    vc_files = ("vcruntime140.dll", "msvcp140.dll", "msvcr100.dll", "msvcr120.dll")
+    vc_found = sum(1 for f in vc_files if (sys32 / f).is_file())
+    vc_ok = vc_found >= 2
+    # 2. .NET Desktop 6 & 8
+    dn_root = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "dotnet" / "shared" / "Microsoft.WindowsDesktop.App"
+    dn6 = dn_root.is_dir() and any(d.name.startswith("6.") for d in dn_root.iterdir() if d.is_dir())
+    dn8 = dn_root.is_dir() and any(d.name.startswith("8.") for d in dn_root.iterdir() if d.is_dir())
+    dn_ok = dn6 and dn8
+    dn_note = "Both 6 & 8 installed" if dn_ok else ("6 only" if dn6 else ("8 only" if dn8 else "Runs .NET apps"))
+    # 3. DirectX Runtime (legacy DirectX 9/10/11 end-user files)
+    dx_ok = (sys32 / "d3dx9_43.dll").is_file()
+    # 4. .NET Framework 3.5
+    nf35_val = _read_reg_dword(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\NET Framework Setup\NDP\v3.5", "Install") if winreg else None
+    nf35_ok = nf35_val == 1
+    return [
+        {"id": "vcredist", "name": "Visual C++ AIO", "desc": "Libraries 2010 to 2022", "installed": vc_ok, "detail": f"{vc_found}/{len(vc_files)} core DLLs found"},
+        {"id": "dotnet68", "name": ".NET Desktop 6 & 8", "desc": dn_note, "installed": dn_ok, "detail": ""},
+        {"id": "directx", "name": "DirectX Runtime", "desc": "Files for older games", "installed": dx_ok, "detail": ""},
+        {"id": "netfx35", "name": ".NET Framework 3.5", "desc": "For older programs", "installed": nf35_ok, "detail": ""},
+    ]
+
+
+def execute_runtime_install_job(job_id: str, rt_id: str) -> None:
+    if rt_id == "vcredist":
+        pkgs = [
+            "Microsoft.VCRedist.2015+.x64",
+            "Microsoft.VCRedist.2015+.x86",
+            "Microsoft.VCRedist.2013.x64",
+            "Microsoft.VCRedist.2013.x86",
+            "Microsoft.VCRedist.2012.x64",
+            "Microsoft.VCRedist.2010.x64",
+        ]
+        if not shutil.which("winget"):
+            append_job_log(job_id, "ERROR: winget is not installed.")
+            finish_job(job_id, "error")
+            return
+        ok_any = False
+        for pkg in pkgs:
+            append_job_log(job_id, f"\n--- Installing {pkg} ---")
+            rc = run_cmd_streaming(
+                job_id,
+                ["winget", "install", "--id", pkg, "--exact", "--accept-source-agreements", "--accept-package-agreements", "--silent"],
+                timeout=300,
+            )
+            if rc == 0:
+                ok_any = True
+        finish_job(job_id, "done" if ok_any else "error")
+    elif rt_id == "dotnet68":
+        if not shutil.which("winget"):
+            append_job_log(job_id, "ERROR: winget is not installed.")
+            finish_job(job_id, "error")
+            return
+        rc1 = run_cmd_streaming(job_id, ["winget", "install", "--id", "Microsoft.DotNet.DesktopRuntime.6", "--exact", "--accept-source-agreements", "--accept-package-agreements", "--silent"], timeout=300)
+        rc2 = run_cmd_streaming(job_id, ["winget", "install", "--id", "Microsoft.DotNet.DesktopRuntime.8", "--exact", "--accept-source-agreements", "--accept-package-agreements", "--silent"], timeout=300)
+        finish_job(job_id, "done" if (rc1 == 0 or rc2 == 0) else "error")
+    elif rt_id == "directx":
+        if not shutil.which("winget"):
+            append_job_log(job_id, "ERROR: winget is not installed.")
+            finish_job(job_id, "error")
+            return
+        rc = run_cmd_streaming(job_id, ["winget", "install", "--id", "Microsoft.DirectX", "--exact", "--accept-source-agreements", "--accept-package-agreements", "--silent"], timeout=300)
+        finish_job(job_id, "done" if rc == 0 else "error")
+    elif rt_id == "netfx35":
+        rc = run_cmd_streaming(job_id, ["dism", "/online", "/enable-feature", "/featurename:NetFx3", "/all", "/norestart"], timeout=420)
+        if rc != 0:
+            append_job_log(job_id, "\nTip: .NET Framework 3.5 requires running Bonjohr Optimizer as Administrator.")
+        finish_job(job_id, "done" if rc == 0 else "error")
+    else:
+        finish_job(job_id, "error")
+
+
 def check_updates() -> dict[str, Any]:
     fp_updates: list[dict[str, Any]] = []
     fp_err = ""
@@ -2851,6 +2925,8 @@ class BonjohrWinHandler(BaseHTTPRequestHandler):
             self.send_json(list_installed_apps())
         elif path == "/api/updates/check":
             self.send_json(check_updates())
+        elif path == "/api/runtimes/status":
+            self.send_json({"items": get_runtimes_status()})
         elif path == "/api/tweaks":
             h = get_health()
             self.send_json({"active_profile": get_active_power_profile(), "profiles": ALLOWED_POWER_PROFILES, "secure_boot": h["secure_boot"], "ublue_mok_enrolled": True, "swappiness": "N/A", "dirty_ratio": "N/A", "vfs_cache_pressure": "N/A", "thp": "Windows"})
@@ -2905,6 +2981,20 @@ class BonjohrWinHandler(BaseHTTPRequestHandler):
             cmd_preview = f"{'winget uninstall --id ' + app_id + ' --exact' if mgr == 'flatpak' else 'choco uninstall ' + app_id + ' -y'}" + (" + clean leftovers" if deep else "")
             job_id = create_job(f"{'Deep ' if deep else ''}Uninstall {app_name}", cmd_preview)
             threading.Thread(target=execute_app_remove_job, args=(job_id, mgr, app_id, app_name, deep, [str(x) for x in leftover_paths]), daemon=True).start()
+            self.send_json({"job_id": job_id})
+        elif path == "/api/runtimes/install":
+            rt_id = str(body.get("id", "")).strip()
+            titles = {
+                "vcredist": "Install Visual C++ AIO",
+                "dotnet68": "Install .NET Desktop 6 & 8",
+                "directx": "Install DirectX Runtime",
+                "netfx35": "Install .NET Framework 3.5",
+            }
+            if rt_id not in titles:
+                self.send_json({"error": "Invalid runtime id."}, status=400)
+                return
+            job_id = create_job(titles[rt_id], f"install runtime: {rt_id}")
+            threading.Thread(target=execute_runtime_install_job, args=(job_id, rt_id), daemon=True).start()
             self.send_json({"job_id": job_id})
         elif path == "/api/updates/single":
             mgr = str(body.get("manager", "flatpak"))
