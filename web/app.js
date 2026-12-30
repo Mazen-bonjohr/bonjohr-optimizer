@@ -1,0 +1,1307 @@
+const params = new URLSearchParams(window.location.search);
+const TOKEN = params.get("token") || "";
+
+const VIEW_META = {
+  overview: ["Overview", "Live Bazzite performance & health telemetry"],
+  taskmanager: ["Task Manager", "See which apps are using CPU, RAM, GPU & VRAM right now"],
+  boost: ["Boost & RAM", "Real Linux memory management, DNS cache & SSD TRIM"],
+  cleanup: ["Temp Cleanup", "Remove safe user caches, stale downloads & unused runtimes"],
+  apps: ["App Remove", "Uninstall Flatpak apps and Homebrew formulae safely"],
+  updates: ["App Update", "Keep Flatpak, Homebrew and Bazzite OS up to date"],
+  startup: ["Startup Apps", "Control which apps launch automatically when you log in"],
+  tweaks: ["Tweaks & Health", "Bazzite power profiles, Secure Boot & system diagnostics"],
+  settings: ["Settings", "Customize meters, updates, autostart, auto RAM trim & layout"],
+};
+
+const DEFAULT_SETTINGS = {
+  meterStyle: "line",
+  theme: "cyber",
+  tempUnit: "C",
+  refreshMs: 2500,
+  compact: false,
+  showQuick: true,
+  showProcs: true,
+};
+
+function loadSettings() {
+  try {
+    const saved = JSON.parse(localStorage.getItem("bonjohr_settings") || "{}");
+    return { ...DEFAULT_SETTINGS, ...saved };
+  } catch {
+    return { ...DEFAULT_SETTINGS };
+  }
+}
+
+let settings = loadSettings();
+let statsTimer = null;
+let lastStats = null;
+
+function saveSettings() {
+  localStorage.setItem("bonjohr_settings", JSON.stringify(settings));
+}
+
+function buildCarGaugeSvg(idPrefix, colorHex) {
+  // 240-degree sweep from -210 deg to +30 deg around (90, 92), radius 66
+  const cx = 90, cy = 92, r = 66;
+  const startDeg = 150, endDeg = 390; // 240 deg total
+  const rad = (deg) => (deg * Math.PI) / 180;
+  const pt = (deg, radius = r) => [cx + radius * Math.cos(rad(deg)), cy + radius * Math.sin(rad(deg))];
+  const [sx, sy] = pt(startDeg);
+  const [ex, ey] = pt(endDeg);
+  const d = `M ${sx.toFixed(1)} ${sy.toFixed(1)} A ${r} ${r} 0 1 1 ${ex.toFixed(1)} ${ey.toFixed(1)}`;
+  const arcLen = 2 * Math.PI * r * (240 / 360);
+
+  let ticks = "";
+  for (let i = 0; i <= 10; i++) {
+    const deg = startDeg + (240 * i) / 10;
+    const inner = i % 2 === 0 ? r - 12 : r - 8;
+    const [x1, y1] = pt(deg, inner);
+    const [x2, y2] = pt(deg, r - 2);
+    const cls = i >= 8 ? "gauge-tick redline" : "gauge-tick";
+    ticks += `<line class="${cls}" x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" />`;
+  }
+
+  return `<svg class="car-gauge" viewBox="0 0 180 138" aria-hidden="true">
+    <path class="gauge-track" d="${d}" />
+    <path class="gauge-arc" id="${idPrefix}Arc" d="${d}" stroke="${colorHex}" stroke-dasharray="${arcLen.toFixed(1)}" stroke-dashoffset="${arcLen.toFixed(1)}" data-len="${arcLen.toFixed(1)}" />
+    ${ticks}
+    <g class="gauge-needle" id="${idPrefix}Needle" style="transform:rotate(-120deg)">
+      <polygon points="87.5,92 92.5,92 90,34" fill="#f8fafc" />
+      <circle cx="90" cy="92" r="7" fill="#0d1424" stroke="${colorHex}" stroke-width="3" />
+    </g>
+    <text class="gauge-readout" id="${idPrefix}Val" x="90" y="128">—%</text>
+  </svg>`;
+}
+
+function updateCarGauge(idPrefix, pct, labelText) {
+  const clamped = Math.max(0, Math.min(100, Number.isFinite(pct) ? pct : 0));
+  const arc = document.getElementById(`${idPrefix}Arc`);
+  const needle = document.getElementById(`${idPrefix}Needle`);
+  const val = document.getElementById(`${idPrefix}Val`);
+  if (arc) {
+    const len = parseFloat(arc.dataset.len || "276");
+    arc.style.strokeDashoffset = (len * (1 - clamped / 100)).toFixed(1);
+    arc.style.stroke = clamped >= 85 ? "#fb7185" : arc.dataset.baseColor || arc.getAttribute("stroke");
+  }
+  if (needle) {
+    const deg = -120 + (240 * clamped) / 100;
+    needle.style.transform = `rotate(${deg.toFixed(1)}deg)`;
+  }
+  if (val) val.textContent = labelText;
+}
+
+function initGauges() {
+  const map = [
+    ["gaugeCpu", "gCpu", "#22d3ee"],
+    ["gaugeRam", "gRam", "#10b981"],
+    ["gaugeGpu", "gGpu", "#f59e0b"],
+    ["gaugeDisk", "gDisk", "#a78bfa"],
+  ];
+  for (const [hostId, prefix, color] of map) {
+    const el = document.getElementById(hostId);
+    if (el) {
+      el.innerHTML = buildCarGaugeSvg(prefix, color);
+      const arc = document.getElementById(`${prefix}Arc`);
+      if (arc) arc.dataset.baseColor = color;
+    }
+  }
+  const preview = document.getElementById("previewMeterGauge");
+  if (preview) {
+    preview.innerHTML = buildCarGaugeSvg("gPrev", "#22d3ee");
+    const arc = document.getElementById("gPrevArc");
+    if (arc) arc.dataset.baseColor = "#22d3ee";
+    updateCarGauge("gPrev", 68, "68%");
+  }
+}
+
+function fmtTemp(tempC) {
+  if (settings.tempUnit === "F") {
+    return `${Math.round((tempC * 9) / 5 + 32)}°F`;
+  }
+  return `${tempC}°C`;
+}
+
+function applySettings() {
+  document.body.dataset.meter = settings.meterStyle;
+  document.body.dataset.theme = settings.theme;
+  document.body.classList.toggle("compact", Boolean(settings.compact));
+
+  const quickCard = document.getElementById("quickActionsCard");
+  if (quickCard) quickCard.classList.toggle("hidden", !settings.showQuick);
+  const procsCard = document.getElementById("topProcsCard");
+  if (procsCard) procsCard.classList.toggle("hidden", !settings.showProcs);
+
+  // Sync Settings UI controls
+  document.querySelectorAll("[data-set-meter]").forEach((b) =>
+    b.classList.toggle("active", b.dataset.setMeter === settings.meterStyle)
+  );
+  document.querySelectorAll("[data-set-theme]").forEach((b) =>
+    b.classList.toggle("active", b.dataset.setTheme === settings.theme)
+  );
+  const styleChip = document.getElementById("settingsStyleChip");
+  if (styleChip) styleChip.textContent = settings.meterStyle === "gauge" ? "Meter" : "Progress Line";
+
+  const tempSel = document.getElementById("setTempUnit");
+  if (tempSel) tempSel.value = settings.tempUnit;
+  const refSel = document.getElementById("setRefreshMs");
+  if (refSel) refSel.value = String(settings.refreshMs);
+  const cmpChk = document.getElementById("setCompact");
+  if (cmpChk) cmpChk.checked = Boolean(settings.compact);
+  const qkChk = document.getElementById("setShowQuick");
+  if (qkChk) qkChk.checked = Boolean(settings.showQuick);
+  const prChk = document.getElementById("setShowProcs");
+  if (prChk) prChk.checked = Boolean(settings.showProcs);
+
+  // Update theme colors on gauges
+  const cs = getComputedStyle(document.body);
+  const c1 = cs.getPropertyValue("--accent").trim() || "#22d3ee";
+  const c2 = cs.getPropertyValue("--accent-2").trim() || "#10b981";
+  const arcColors = { gCpu: c1, gRam: c2, gGpu: "#f59e0b", gDisk: "#a78bfa", gPrev: c1 };
+  for (const [id, col] of Object.entries(arcColors)) {
+    const arc = document.getElementById(`${id}Arc`);
+    if (arc) {
+      arc.dataset.baseColor = col;
+      arc.setAttribute("stroke", col);
+    }
+  }
+  updateCarGauge("gPrev", 68, "68%");
+
+  if (lastStats) {
+    renderStats(lastStats);
+  }
+}
+
+function restartStatsTimer() {
+  if (statsTimer) clearInterval(statsTimer);
+  statsTimer = setInterval(() => {
+    refreshStats();
+    if (currentView === "taskmanager" && !tmPaused) {
+      loadTaskManager();
+    }
+  }, Number(settings.refreshMs) || 2500);
+}
+
+let currentView = "overview";
+let currentAppTab = "flatpak";
+let installedApps = { flatpak: [], brew: [] };
+let cleanupItems = [];
+let startupItems = [];
+let availableLaunchers = [];
+let availableDisks = [];
+let selectedDiskId = localStorage.getItem("bonjohr_selected_disk") || "";
+let activeJobPolls = new Map();
+let lastSeenAutoTrimJobId = null;
+let pendingConfirm = null;
+let overviewProcSort = "ram";
+let tmData = { processes: [], summary: {} };
+let tmSortKey = "cpu_pct";
+let tmSortDir = "desc";
+let tmFilter = "all";
+let tmPaused = false;
+
+function fmtBytes(bytes) {
+  if (!bytes || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let val = bytes;
+  let i = 0;
+  while (val >= 1024 && i < units.length - 1) {
+    val /= 1024;
+    i++;
+  }
+  return `${val.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+}
+
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+async function api(path, options = {}) {
+  const res = await fetch(path, {
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      "X-Bonjohr-Token": TOKEN,
+      ...(options.headers || {}),
+    },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+
+function toast(msg, kind = "info") {
+  const el = document.createElement("div");
+  el.className = `toast ${kind}`;
+  el.textContent = msg;
+  document.getElementById("toasts").appendChild(el);
+  setTimeout(() => el.remove(), 3800);
+}
+
+function openConfirm({ title, desc, cmd, note = "", confirmLabel = "Run Action", onConfirm }) {
+  document.getElementById("modalTitle").textContent = title;
+  document.getElementById("modalDesc").textContent = desc;
+  document.getElementById("modalCmd").textContent = cmd;
+  const noteEl = document.getElementById("modalNote");
+  if (note) {
+    noteEl.textContent = note;
+    noteEl.classList.remove("hidden");
+  } else {
+    noteEl.classList.add("hidden");
+  }
+  document.getElementById("modalConfirm").textContent = confirmLabel;
+  pendingConfirm = onConfirm;
+  document.getElementById("confirmModal").classList.remove("hidden");
+}
+
+function closeConfirm() {
+  document.getElementById("confirmModal").classList.add("hidden");
+  pendingConfirm = null;
+}
+
+function updateConsole(title, status = "Running") {
+  document.getElementById("consoleTitle").textContent = title;
+  document.getElementById("consoleStatus").textContent = status;
+}
+
+function syncActivityDot() {
+  const btn = document.getElementById("btnToggleConsole");
+  if (btn) btn.classList.toggle("running", activeJobPolls.size > 0);
+}
+
+function pollJob(jobId, onDone) {
+  if (activeJobPolls.has(jobId)) return;
+  const body = document.getElementById("consoleBody");
+  const statusEl = document.getElementById("consoleStatus");
+
+  const tick = async () => {
+    try {
+      const job = await api(`/api/jobs/${jobId}`);
+      updateConsole(job.title, job.status === "running" ? "Running…" : job.status === "done" ? "Done" : "Failed");
+      statusEl.className = `chip ${job.status === "done" ? "emerald-chip" : ""}`;
+      body.textContent = job.logs.join("\n");
+      body.scrollTop = body.scrollHeight;
+      if (job.status !== "running") {
+        const timer = activeJobPolls.get(jobId);
+        if (timer) clearInterval(timer);
+        activeJobPolls.delete(jobId);
+        syncActivityDot();
+        if (job.status === "done") toast(`${job.title} completed.`, "ok");
+        else toast(`${job.title} finished with errors.`, "err");
+        if (onDone) onDone(job);
+      }
+    } catch (err) {
+      const timer = activeJobPolls.get(jobId);
+      if (timer) clearInterval(timer);
+      activeJobPolls.delete(jobId);
+      syncActivityDot();
+      toast(err.message, "err");
+    }
+  };
+  const timer = setInterval(tick, 600);
+  activeJobPolls.set(jobId, timer);
+  syncActivityDot();
+  tick();
+}
+
+function switchView(view) {
+  currentView = view;
+  document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
+  document.querySelectorAll(".view").forEach((s) => s.classList.toggle("active", s.id === `view-${view}`));
+  const [title, sub] = VIEW_META[view] || [view, ""];
+  document.getElementById("viewTitle").textContent = title;
+  document.getElementById("viewSubtitle").textContent = sub;
+  api("/api/discord/activity", { method: "POST", body: JSON.stringify({ label: title }) }).catch(() => {});
+
+  if (view === "cleanup" && cleanupItems.length === 0) loadCleanup();
+  if (view === "apps" && installedApps.flatpak.length === 0 && installedApps.brew.length === 0) loadApps();
+  if (view === "taskmanager") loadTaskManager();
+  if (view === "startup") loadStartupApps();
+  if (view === "tweaks") {
+    loadTweaks();
+    loadHealth();
+  }
+  if (view === "settings") {
+    loadAppSettings();
+    loadDiscordStatus();
+  }
+}
+
+function renderDiskCard(disks) {
+  availableDisks = Array.isArray(disks) ? disks : [];
+  if (!availableDisks.length) return;
+
+  const sel = document.getElementById("diskSelect");
+  const sig = availableDisks.map((d) => d.id).join("|");
+  if (sel.dataset.sig !== sig) {
+    sel.innerHTML = availableDisks
+      .map((d) => `<option value="${escapeHtml(d.id)}">${escapeHtml(d.name)} · ${escapeHtml(d.kind)}</option>`)
+      .join("");
+    sel.dataset.sig = sig;
+  }
+
+  let active = availableDisks.find((d) => d.id === selectedDiskId) || availableDisks[0];
+  selectedDiskId = active.id;
+  if (sel.value !== active.id) sel.value = active.id;
+
+  document.getElementById("diskLabel").textContent = `Storage (${active.kind})`;
+  document.getElementById("statDisk").textContent = `${active.used_pct.toFixed(1)}%`;
+  document.getElementById("barDisk").style.width = `${active.used_pct}%`;
+  updateCarGauge("gDisk", active.used_pct, `${active.used_pct.toFixed(1)}%`);
+  const modelText = active.model ? ` · ${active.model}` : "";
+  document.getElementById("metaDisk").textContent = `${fmtBytes(active.free)} free of ${fmtBytes(active.total)}${modelText}`;
+}
+
+function renderOverviewProcs(s) {
+  const tbody = document.getElementById("procBody");
+  if (!tbody || !s) return;
+  let rows = s.top_processes || [];
+  if (overviewProcSort === "cpu") rows = s.top_cpu || rows;
+  if (overviewProcSort === "gpu") rows = s.top_gpu || [];
+  if (!rows.length) {
+    tbody.innerHTML = `<tr><td colspan="6" class="muted">${overviewProcSort === "gpu" ? "No active GPU processes detected." : "No processes found."}</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = rows
+    .map(
+      (p) => `<tr>
+        <td class="mono">${p.pid}</td>
+        <td><strong>${escapeHtml(p.name)}</strong></td>
+        <td class="mono">${Number(p.cpu_pct || 0).toFixed(1)}%</td>
+        <td class="mono">${Number(p.rss_mb || 0).toFixed(1)} MB <span class="muted">(${Number(p.mem_pct || 0).toFixed(1)}%)</span></td>
+        <td class="mono">${p.gpu_pct > 0 ? `<span class="gpu-tag">${p.gpu_pct}%</span>` : "—"}</td>
+        <td class="mono">${p.vram_mb > 0 ? `${p.vram_mb} MB` : "—"}</td>
+      </tr>`
+    )
+    .join("");
+}
+
+function renderStats(s) {
+  lastStats = s;
+  document.getElementById("statCpu").textContent = `${s.cpu_pct.toFixed(1)}%`;
+  document.getElementById("barCpu").style.width = `${s.cpu_pct}%`;
+  updateCarGauge("gCpu", s.cpu_pct, `${s.cpu_pct.toFixed(1)}%`);
+  document.getElementById("metaCpu").textContent = `Load: ${s.load_avg.join(" · ")} (${s.cpu_cores} threads)`;
+
+  const m = s.memory;
+  document.getElementById("statRam").textContent = `${m.used_pct.toFixed(1)}%`;
+  document.getElementById("barRam").style.width = `${m.used_pct}%`;
+  updateCarGauge("gRam", m.used_pct, `${m.used_pct.toFixed(1)}%`);
+  document.getElementById("metaRam").textContent = `${fmtBytes(m.used)} / ${fmtBytes(m.total)}`;
+
+  // Boost view stack
+  document.getElementById("ramTotalChip").textContent = `${fmtBytes(m.total)} Total`;
+  const cacheTotal = m.cached + m.buffers;
+  const usedOnlyPct = m.total ? (Math.max(0, m.used) / m.total) * 100 : 0;
+  const cachePct = m.total ? Math.min(100 - usedOnlyPct, (cacheTotal / m.total) * 100) : 0;
+  document.getElementById("segUsed").style.width = `${usedOnlyPct.toFixed(1)}%`;
+  document.getElementById("segCache").style.width = `${cachePct.toFixed(1)}%`;
+  document.getElementById("segFree").style.width = `${Math.max(0, 100 - usedOnlyPct - cachePct).toFixed(1)}%`;
+  document.getElementById("memUsedLbl").textContent = fmtBytes(m.used);
+  document.getElementById("memCacheLbl").textContent = fmtBytes(cacheTotal);
+  document.getElementById("memAvailLbl").textContent = fmtBytes(m.available);
+  document.getElementById("memSwapLbl").textContent = `${fmtBytes(m.swap_used)} / ${fmtBytes(m.swap_total)}`;
+
+  if (s.gpu) {
+    document.getElementById("statGpu").textContent = `${s.gpu.util_pct}%`;
+    document.getElementById("barGpu").style.width = `${s.gpu.util_pct}%`;
+    updateCarGauge("gGpu", s.gpu.util_pct, `${s.gpu.util_pct}%`);
+    document.getElementById("metaGpu").textContent = `${fmtTemp(s.gpu.temp_c)} · ${s.gpu.vram_used_mb} / ${s.gpu.vram_total_mb} MB VRAM`;
+    document.getElementById("gpuDriverChip").textContent = `Driver ${s.gpu.driver}`;
+    document.getElementById("gpuName").textContent = s.gpu.name;
+    document.getElementById("gpuTemp").textContent = fmtTemp(s.gpu.temp_c);
+    document.getElementById("gpuVram").textContent = `${s.gpu.vram_used_mb} / ${s.gpu.vram_total_mb} MB (${s.gpu.vram_pct}%)`;
+    document.getElementById("gpuPower").textContent = `${s.gpu.power_w}W / ${s.gpu.power_limit_w}W`;
+  } else {
+    document.getElementById("statGpu").textContent = "N/A";
+    updateCarGauge("gGpu", 0, "N/A");
+    document.getElementById("metaGpu").textContent = "No NVIDIA GPU detected";
+  }
+
+  renderDiskCard(s.disks || (s.disk ? [s.disk] : []));
+
+  document.getElementById("sysUptime").textContent = s.uptime;
+  document.getElementById("sysHost").textContent = s.system.hostname;
+
+  const sbEl = document.getElementById("badgeSb");
+  const sbEnabled = s.secure_boot.toLowerCase().includes("enabled");
+  sbEl.textContent = sbEnabled ? "Secure Boot: ON" : "Secure Boot: OFF";
+  sbEl.className = `badge ${sbEnabled ? "ok" : "warn"}`;
+
+  renderOverviewProcs(s);
+
+  if (lastSeenAutoTrimJobId === null) {
+    lastSeenAutoTrimJobId = s.auto_trim_job_id || "";
+  } else if (s.auto_trim_job_id && s.auto_trim_job_id !== lastSeenAutoTrimJobId) {
+    lastSeenAutoTrimJobId = s.auto_trim_job_id;
+    toast("Auto RAM Trim triggered — check Activity Log.", "info");
+    pollJob(s.auto_trim_job_id, () => {
+      refreshStats();
+      if (currentView === "settings") loadAppSettings();
+    });
+  }
+}
+
+async function refreshStats() {
+  try {
+    const s = await api("/api/stats");
+    renderStats(s);
+  } catch (err) {
+    // quiet retry on transient load
+  }
+}
+
+async function loadCleanup() {
+  const list = document.getElementById("cleanupList");
+  list.innerHTML = `<div class="muted">Scanning safe cache locations…</div>`;
+  try {
+    const data = await api("/api/cleanup/scan");
+    cleanupItems = data.items;
+    list.innerHTML = cleanupItems
+      .map(
+        (item) => `<label class="cleanup-item">
+          <input type="checkbox" data-cid="${item.id}" ${item.default ? "checked" : ""} />
+          <div class="cleanup-body">
+            <div class="cleanup-title">
+              ${escapeHtml(item.name)}
+              ${item.needs_admin ? `<span class="chip">Admin prompt</span>` : ""}
+              ${!item.safe ? `<span class="chip" style="color:#fcd34d">Optional</span>` : ""}
+            </div>
+            <div class="cleanup-desc">${escapeHtml(item.desc)}</div>
+          </div>
+          <div class="cleanup-size">${escapeHtml(item.size_human)}</div>
+        </label>`
+      )
+      .join("");
+  } catch (err) {
+    list.innerHTML = `<div class="muted">Failed to scan: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+function runSelectedCleanup() {
+  const selected = [...document.querySelectorAll("#cleanupList input:checked")].map((el) => el.dataset.cid);
+  if (!selected.length) {
+    toast("Select at least one cleanup item first.", "err");
+    return;
+  }
+  const chosen = cleanupItems.filter((x) => selected.includes(x.id));
+  const needsAdmin = chosen.some((x) => x.needs_admin);
+  openConfirm({
+    title: "Run Temp & Cache Cleanup",
+    desc: `This will clean ${chosen.length} selected item(s): ${chosen.map((x) => x.name).join(", ")}.`,
+    cmd: chosen.map((x) => `• ${x.name}`).join("\n"),
+    note: needsAdmin ? "Includes systemd journal cleanup — PolicyKit will prompt for your admin password." : "",
+    confirmLabel: "Clean Now",
+    onConfirm: async () => {
+      const res = await api("/api/cleanup/run", { method: "POST", body: JSON.stringify({ targets: selected }) });
+      pollJob(res.job_id, () => loadCleanup());
+    },
+  });
+}
+
+async function loadApps() {
+  const body = document.getElementById("appsBody");
+  body.innerHTML = `<tr><td colspan="5" class="muted">Loading installed packages…</td></tr>`;
+  try {
+    installedApps = await api("/api/apps");
+    document.getElementById("countFlatpak").textContent = installedApps.flatpak.length;
+    document.getElementById("countBrew").textContent = installedApps.brew.length;
+    renderApps();
+  } catch (err) {
+    body.innerHTML = `<tr><td colspan="5" class="muted">Error: ${escapeHtml(err.message)}</td></tr>`;
+  }
+}
+
+function renderApps() {
+  const q = document.getElementById("appSearch").value.trim().toLowerCase();
+  const rows = (installedApps[currentAppTab] || []).filter(
+    (a) => !q || a.name.toLowerCase().includes(q) || a.id.toLowerCase().includes(q)
+  );
+  const body = document.getElementById("appsBody");
+  if (!rows.length) {
+    body.innerHTML = `<tr><td colspan="5" class="muted">No matching packages found.</td></tr>`;
+    return;
+  }
+  body.innerHTML = rows
+    .map(
+      (a) => `<tr>
+        <td><strong>${escapeHtml(a.name)}</strong></td>
+        <td class="mono">${escapeHtml(a.id)}</td>
+        <td class="mono">${escapeHtml(a.version || "—")}</td>
+        <td><span class="chip">${escapeHtml(a.origin || a.manager)}</span></td>
+        <td style="text-align:right">
+          <button class="btn-danger" data-rm-mgr="${a.manager}" data-rm-id="${escapeHtml(a.id)}" data-rm-name="${escapeHtml(a.name)}">Remove</button>
+        </td>
+      </tr>`
+    )
+    .join("");
+}
+
+async function checkUpdates() {
+  document.getElementById("updFlatpakList").innerHTML = `<span class="muted">Checking…</span>`;
+  document.getElementById("updBrewList").innerHTML = `<span class="muted">Checking…</span>`;
+  document.getElementById("updOsList").innerHTML = `<span class="muted">Checking…</span>`;
+  try {
+    const data = await api("/api/updates/check");
+    document.getElementById("updFlatpakCount").textContent = `${data.flatpak.length} updates`;
+    document.getElementById("updFlatpakList").innerHTML = data.flatpak.length
+      ? data.flatpak
+          .map((u) => `<div class="update-row"><strong>${escapeHtml(u.name)}</strong><span class="mono">${escapeHtml(u.version)}</span></div>`)
+          .join("")
+      : `<span class="muted">${escapeHtml(data.flatpak_error || "All Flatpak apps are up to date.")}</span>`;
+
+    document.getElementById("updBrewCount").textContent = `${data.brew.length} updates`;
+    document.getElementById("updBrewList").innerHTML = data.brew.length
+      ? data.brew
+          .map((u) => `<div class="update-row"><strong>${escapeHtml(u.name)}</strong><span class="mono">${escapeHtml(u.current)} → ${escapeHtml(u.latest)}</span></div>`)
+          .join("")
+      : `<span class="muted">${escapeHtml(data.brew_error || "All Homebrew formulae are up to date.")}</span>`;
+
+    document.getElementById("updOsBadge").textContent = data.system_has_update ? "1 update" : "0 updates";
+    document.getElementById("updOsBadge").className = `chip ${data.system_has_update ? "emerald-chip" : ""}`;
+    const osList = document.getElementById("updOsList");
+    if (data.system_has_update) {
+      const verMatch = (data.system_check || "").match(/Version:\s*([^\n]+)/i);
+      const ver = verMatch ? verMatch[1].trim() : "New image";
+      osList.innerHTML = `<div class="update-row"><strong>Bazzite OS</strong><span class="mono">${escapeHtml(ver)}</span></div>`;
+    } else {
+      osList.innerHTML = `<span class="muted">Bazzite OS is up to date.</span>`;
+    }
+  } catch (err) {
+    toast(`Update check failed: ${err.message}`, "err");
+  }
+}
+
+async function loadTweaks() {
+  try {
+    const t = await api("/api/tweaks");
+    document.getElementById("tweaksActiveProfile").textContent = `Active: ${t.active_profile}`;
+    document.getElementById("profileGrid").innerHTML = t.profiles
+      .map(
+        (p) => `<button class="profile-card ${t.active_profile === p.id ? "active" : ""}" data-profile="${p.id}">
+          <strong>${escapeHtml(p.name)}</strong>
+          <span>${escapeHtml(p.desc)}</span>
+          <code>${escapeHtml(p.id)}</code>
+        </button>`
+      )
+      .join("");
+  } catch (err) {
+    toast(`Failed to load profiles: ${err.message}`, "err");
+  }
+}
+
+async function loadHealth() {
+  try {
+    const h = await api("/api/health");
+    document.getElementById("hlSb").textContent = h.secure_boot;
+    document.getElementById("hlMok").textContent = h.ublue_mok_enrolled ? "Enrolled ✓" : "Not Enrolled";
+    document.getElementById("hlMok").style.color = h.ublue_mok_enrolled ? "#10b981" : "#fbbf24";
+    document.getElementById("hlSwap").textContent = h.swappiness;
+    document.getElementById("hlDirty").textContent = h.dirty_ratio;
+    document.getElementById("hlVfs").textContent = h.vfs_cache_pressure;
+    document.getElementById("hlShader").textContent = h.steam_shader_human;
+    document.getElementById("hlFailed").textContent = h.failed_services;
+    document.getElementById("hlOstree").textContent = h.rpm_ostree;
+  } catch (err) {
+    toast(`Health check failed: ${err.message}`, "err");
+  }
+}
+
+// Wire events
+document.querySelectorAll(".nav-item").forEach((btn) =>
+  btn.addEventListener("click", () => switchView(btn.dataset.view))
+);
+document.querySelectorAll("[data-nav]").forEach((btn) =>
+  btn.addEventListener("click", () => switchView(btn.dataset.nav))
+);
+
+document.getElementById("overviewSortTabs").addEventListener("click", (e) => {
+  const tab = e.target.closest("[data-ov-sort]");
+  if (!tab) return;
+  overviewProcSort = tab.dataset.ovSort;
+  document.querySelectorAll("#overviewSortTabs .tab").forEach((t) => t.classList.toggle("active", t === tab));
+  if (lastStats) renderOverviewProcs(lastStats);
+});
+
+async function loadTaskManager() {
+  try {
+    tmData = await api("/api/processes");
+    renderTaskManager();
+  } catch (err) {
+    const body = document.getElementById("tmBody");
+    if (body) body.innerHTML = `<tr><td colspan="8" class="muted">Failed to load processes: ${escapeHtml(err.message)}</td></tr>`;
+  }
+}
+
+function renderTaskManager() {
+  const sum = tmData.summary || {};
+  document.getElementById("tmTotalProcs").textContent = sum.total_procs ?? "—";
+  document.getElementById("tmGpuProcs").textContent = sum.gpu_procs ?? "—";
+  document.getElementById("tmGpuUtil").textContent = `${sum.gpu_util_pct ?? 0}%`;
+  document.getElementById("tmVram").textContent = `${sum.gpu_vram_used_mb ?? 0} / ${sum.gpu_vram_total_mb ?? 0} MB`;
+
+  const q = document.getElementById("tmSearch").value.trim().toLowerCase();
+  let rows = (tmData.processes || []).slice();
+  if (tmFilter === "gpu") {
+    rows = rows.filter((p) => p.gpu_pct > 0 || p.vram_mb > 0);
+  }
+  if (q) {
+    rows = rows.filter((p) => String(p.name).toLowerCase().includes(q) || String(p.pid).includes(q));
+  }
+
+  const mult = tmSortDir === "asc" ? 1 : -1;
+  rows.sort((a, b) => {
+    const va = a[tmSortKey];
+    const vb = b[tmSortKey];
+    if (tmSortKey === "name") return String(va).localeCompare(String(vb)) * mult;
+    return (Number(va || 0) - Number(vb || 0)) * mult;
+  });
+
+  document.querySelectorAll(".tm-table th.sortable").forEach((th) => {
+    const active = th.dataset.tmSort === tmSortKey;
+    th.classList.toggle("active-sort", active);
+    th.classList.toggle("asc", active && tmSortDir === "asc");
+    th.classList.toggle("desc", active && tmSortDir === "desc");
+  });
+
+  const body = document.getElementById("tmBody");
+  if (!rows.length) {
+    body.innerHTML = `<tr><td colspan="8" class="muted">No matching processes found.</td></tr>`;
+    return;
+  }
+  body.innerHTML = rows
+    .map((p) => {
+      const cpuW = Math.min(100, Number(p.cpu_pct || 0));
+      const gpuW = Math.min(100, Number(p.gpu_pct || 0));
+      const typeLabel = p.gpu_type ? (p.gpu_type === "C+G" ? "Compute + Graphics" : p.gpu_type === "G" ? "Graphics" : p.gpu_type === "C" ? "Compute" : p.gpu_type) : "—";
+      return `<tr>
+        <td class="mono">${p.pid}</td>
+        <td><strong>${escapeHtml(p.name)}</strong></td>
+        <td class="mono"><span class="cell-meter"><span class="cell-bar cpu"><i style="width:${cpuW.toFixed(0)}%"></i></span>${Number(p.cpu_pct || 0).toFixed(1)}%</span></td>
+        <td class="mono">${Number(p.rss_mb || 0).toFixed(1)} MB</td>
+        <td class="mono">${Number(p.mem_pct || 0).toFixed(1)}%</td>
+        <td class="mono">${p.gpu_pct > 0 ? `<span class="cell-meter"><span class="cell-bar gpu"><i style="width:${gpuW.toFixed(0)}%"></i></span>${p.gpu_pct}%</span>` : "—"}</td>
+        <td class="mono">${p.vram_mb > 0 ? `<span class="gpu-tag">${p.vram_mb} MB</span>` : "—"}</td>
+        <td class="muted" style="font-size:11.5px">${escapeHtml(typeLabel)}</td>
+      </tr>`;
+    })
+    .join("");
+}
+
+document.getElementById("tmFilterTabs").addEventListener("click", (e) => {
+  const tab = e.target.closest("[data-tm-filter]");
+  if (!tab) return;
+  tmFilter = tab.dataset.tmFilter;
+  document.querySelectorAll("#tmFilterTabs .tab").forEach((t) => t.classList.toggle("active", t === tab));
+  renderTaskManager();
+});
+document.getElementById("tmSearch").addEventListener("input", renderTaskManager);
+document.getElementById("btnTmRefresh").addEventListener("click", loadTaskManager);
+document.getElementById("btnTmPause").addEventListener("click", (e) => {
+  tmPaused = !tmPaused;
+  e.target.textContent = tmPaused ? "Resume" : "Pause";
+  toast(tmPaused ? "Task Manager paused." : "Task Manager resumed.", "info");
+});
+document.querySelectorAll(".tm-table th.sortable").forEach((th) => {
+  th.addEventListener("click", () => {
+    const key = th.dataset.tmSort;
+    if (tmSortKey === key) {
+      tmSortDir = tmSortDir === "desc" ? "asc" : "desc";
+    } else {
+      tmSortKey = key;
+      tmSortDir = key === "name" || key === "pid" ? "asc" : "desc";
+    }
+    renderTaskManager();
+  });
+});
+
+document.getElementById("modalCancel").addEventListener("click", closeConfirm);
+document.getElementById("confirmModal").addEventListener("click", (e) => {
+  if (e.target.id === "confirmModal") closeConfirm();
+});
+document.getElementById("modalConfirm").addEventListener("click", async () => {
+  const fn = pendingConfirm;
+  closeConfirm();
+  if (fn) {
+    try {
+      await fn();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  }
+});
+
+document.getElementById("btnToggleConsole").addEventListener("click", () =>
+  document.getElementById("consoleDrawer").classList.toggle("open")
+);
+document.getElementById("btnCloseConsole").addEventListener("click", () =>
+  document.getElementById("consoleDrawer").classList.remove("open")
+);
+document.getElementById("btnClearConsole").addEventListener("click", () => {
+  document.getElementById("consoleBody").textContent = "Ready.";
+});
+
+document.getElementById("diskSelect").addEventListener("change", (e) => {
+  selectedDiskId = e.target.value;
+  localStorage.setItem("bonjohr_selected_disk", selectedDiskId);
+  renderDiskCard(availableDisks);
+});
+
+document.getElementById("btnScanCleanup").addEventListener("click", loadCleanup);
+document.getElementById("btnRunCleanup").addEventListener("click", runSelectedCleanup);
+document.getElementById("btnRefreshApps").addEventListener("click", loadApps);
+document.getElementById("appSearch").addEventListener("input", renderApps);
+document.getElementById("btnRefreshHealth").addEventListener("click", () => {
+  loadTweaks();
+  loadHealth();
+});
+document.getElementById("btnCheckUpdates").addEventListener("click", checkUpdates);
+
+document.querySelectorAll(".tab").forEach((tab) =>
+  tab.addEventListener("click", () => {
+    currentAppTab = tab.dataset.appTab;
+    document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t === tab));
+    renderApps();
+  })
+);
+
+document.getElementById("appsBody").addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-rm-id]");
+  if (!btn) return;
+  const { rmMgr, rmId, rmName } = btn.dataset;
+  const cmd = rmMgr === "flatpak" ? `flatpak uninstall -y ${rmId}` : `brew uninstall ${rmId}`;
+  openConfirm({
+    title: `Remove ${rmName}?`,
+    desc: `This will uninstall ${rmId} using ${rmMgr}.`,
+    cmd,
+    confirmLabel: "Uninstall",
+    onConfirm: async () => {
+      const res = await api("/api/apps/remove", { method: "POST", body: JSON.stringify({ manager: rmMgr, id: rmId }) });
+      pollJob(res.job_id, () => loadApps());
+    },
+  });
+});
+
+document.querySelectorAll("[data-boost]").forEach((btn) =>
+  btn.addEventListener("click", () => {
+    const action = btn.dataset.boost;
+    const cfg = {
+      drop_caches: {
+        title: "Trim Page Cache",
+        desc: "Drops reclaimable Linux disk caches and buffers so reported free memory increases.",
+        cmd: "pkexec sh -c 'sync && echo 3 > /proc/sys/vm/drop_caches'",
+        note: "PolicyKit will ask for your password. Apps stay open.",
+      },
+      flush_dns: {
+        title: "Flush DNS Cache",
+        desc: "Clears cached DNS entries in systemd-resolved.",
+        cmd: "resolvectl flush-caches",
+        note: "May prompt for admin permission if required by system policy.",
+      },
+      fstrim: {
+        title: "Run SSD TRIM",
+        desc: "Discards unused blocks on mounted SSD filesystems to maintain write speed.",
+        cmd: "pkexec fstrim -av",
+        note: "PolicyKit will ask for your password. Safe to run periodically.",
+      },
+    }[action];
+    openConfirm({
+      ...cfg,
+      onConfirm: async () => {
+        const res = await api("/api/boost/action", { method: "POST", body: JSON.stringify({ action }) });
+        pollJob(res.job_id, () => refreshStats());
+      },
+    });
+  })
+);
+
+function runUpdateCard(target, btnId, badgeId, listId, label) {
+  const btn = document.getElementById(btnId);
+  const badge = document.getElementById(badgeId);
+  const list = document.getElementById(listId);
+  btn.disabled = true;
+  badge.textContent = "Updating…";
+  badge.className = "chip";
+  list.innerHTML = `<span class="muted">Updating ${escapeHtml(label)} in the background… (check Activity Log for live progress)</span>`;
+  api("/api/updates/run", { method: "POST", body: JSON.stringify({ target }) })
+    .then((res) => {
+      pollJob(res.job_id, (job) => {
+        btn.disabled = false;
+        if (job.status === "done") {
+          if (target === "system") {
+            const joined = (job.logs || []).join("\n").toLowerCase();
+            const needsReboot = joined.includes("queued for next boot") || joined.includes("systemctl reboot");
+            badge.textContent = needsReboot ? "Reboot ready" : "Up to date";
+            badge.className = "chip emerald-chip";
+            list.innerHTML = needsReboot
+              ? `<div class="update-row"><strong>Bazzite OS</strong><span class="mono">Reboot to apply update</span></div>`
+              : `<span class="muted">Bazzite OS is up to date.</span>`;
+          } else {
+            badge.textContent = "Up to date";
+            badge.className = "chip emerald-chip";
+            list.innerHTML = `<span class="muted">${escapeHtml(label)} updated successfully.</span>`;
+            checkUpdates();
+          }
+        } else {
+          badge.textContent = "Error";
+          badge.className = "chip";
+          list.innerHTML = `<span class="muted">Update failed. Check Activity Log for details.</span>`;
+        }
+      });
+    })
+    .catch((err) => {
+      btn.disabled = false;
+      badge.textContent = "Error";
+      toast(err.message, "err");
+    });
+}
+
+document.getElementById("btnUpdateFlatpak").addEventListener("click", () => {
+  runUpdateCard("flatpak", "btnUpdateFlatpak", "updFlatpakCount", "updFlatpakList", "Flatpak Apps");
+});
+
+document.getElementById("btnUpdateBrew").addEventListener("click", () => {
+  runUpdateCard("brew", "btnUpdateBrew", "updBrewCount", "updBrewList", "Homebrew");
+});
+
+document.getElementById("btnUpdateSystem").addEventListener("click", () => {
+  runUpdateCard("system", "btnUpdateSystem", "updOsBadge", "updOsList", "Bazzite OS");
+});
+
+document.getElementById("profileGrid").addEventListener("click", (e) => {
+  const card = e.target.closest("[data-profile]");
+  if (!card) return;
+  const profile = card.dataset.profile;
+  openConfirm({
+    title: "Switch Power Profile",
+    desc: `Applies the Bazzite tuned profile "${profile}".`,
+    cmd: `tuned-adm profile ${profile}`,
+    note: "May prompt for your admin password if required by PolicyKit.",
+    onConfirm: async () => {
+      const res = await api("/api/tweaks/power-profile", { method: "POST", body: JSON.stringify({ profile }) });
+      pollJob(res.job_id, () => {
+        loadTweaks();
+        refreshStats();
+      });
+    },
+  });
+});
+
+// Custom frameless titlebar controls
+document.getElementById("winMin").addEventListener("click", () => {
+  api("/api/window/minimize", { method: "POST", body: "{}" }).catch((e) => toast(`Minimize failed: ${e.message}`, "err"));
+});
+document.getElementById("winMax").addEventListener("click", () => {
+  api("/api/window/toggle-maximize", { method: "POST", body: "{}" }).catch((e) => toast(`Maximize failed: ${e.message}`, "err"));
+});
+document.getElementById("winClose").addEventListener("click", async () => {
+  try {
+    await api("/api/shutdown", { method: "POST", body: "{}" });
+  } catch {}
+  window.close();
+});
+
+async function loadDiscordStatus() {
+  try {
+    const d = await api("/api/discord/status");
+    document.getElementById("discordEnabled").checked = Boolean(d.enabled);
+    document.getElementById("discordShowStats").checked = Boolean(d.show_stats);
+    document.getElementById("discordClientId").value = d.client_id || "";
+    document.getElementById("discordLargeImage").value = d.large_image || "";
+    const chip = document.getElementById("discordStatusChip");
+    chip.textContent = d.status || "Disabled";
+    chip.className = `chip ${d.status === "Connected" ? "emerald-chip" : ""}`;
+  } catch {}
+}
+
+document.getElementById("btnSaveDiscord").addEventListener("click", async () => {
+  try {
+    const payload = {
+      enabled: document.getElementById("discordEnabled").checked,
+      show_stats: document.getElementById("discordShowStats").checked,
+      client_id: document.getElementById("discordClientId").value.trim(),
+      large_image: document.getElementById("discordLargeImage").value.trim(),
+    };
+    const res = await api("/api/discord/config", { method: "POST", body: JSON.stringify(payload) });
+    const chip = document.getElementById("discordStatusChip");
+    chip.textContent = res.status;
+    chip.className = `chip ${res.status === "Connected" ? "emerald-chip" : ""}`;
+    if (res.enabled && res.status === "Connected") toast("Discord Rich Presence connected!", "ok");
+    else if (res.enabled) toast(`Discord status: ${res.status}`, "info");
+    else toast("Discord Rich Presence disabled.", "ok");
+  } catch (err) {
+    toast(`Discord error: ${err.message}`, "err");
+  }
+});
+
+// Custom frameless titlebar drag — attach to whole titlebar except buttons
+function attachWindowDrag(el, mode, ignoreSelector = "") {
+  let dragging = false;
+  let rafPending = false;
+
+  const onMove = () => {
+    if (!dragging || rafPending) return;
+    rafPending = true;
+    requestAnimationFrame(() => {
+      rafPending = false;
+      if (!dragging) return;
+      api("/api/window/drag-step", { method: "POST", body: "{}" }).catch(() => {});
+    });
+  };
+
+  const endDrag = () => {
+    if (!dragging) return;
+    dragging = false;
+    window.removeEventListener("pointermove", onMove);
+    window.removeEventListener("pointerup", endDrag);
+    window.removeEventListener("pointercancel", endDrag);
+    api("/api/window/drag-end", { method: "POST", body: "{}" }).catch(() => {});
+  };
+
+  el.addEventListener("pointerdown", async (e) => {
+    if (e.button !== 0 || e.detail > 1) return;
+    if (ignoreSelector && e.target.closest(ignoreSelector)) return;
+    e.preventDefault();
+    dragging = true;
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", endDrag);
+    window.addEventListener("pointercancel", endDrag);
+    try {
+      await api("/api/window/drag-start", { method: "POST", body: JSON.stringify({ mode }) });
+    } catch (err) {
+      endDrag();
+      toast(`Window ${mode === "move" ? "drag" : "resize"} failed: ${err.message}`, "err");
+    }
+  });
+}
+
+const titlebar = document.getElementById("titlebar");
+attachWindowDrag(titlebar, "move", ".tb-controls, button");
+document.getElementById("tbDrag").addEventListener("dblclick", () => {
+  api("/api/window/toggle-maximize", { method: "POST", body: "{}" }).catch((e) => toast(`Maximize failed: ${e.message}`, "err"));
+});
+
+attachWindowDrag(document.getElementById("resizeGrip"), "resize_br");
+
+// Settings controls
+document.querySelectorAll("[data-set-meter]").forEach((btn) =>
+  btn.addEventListener("click", () => {
+    settings.meterStyle = btn.dataset.setMeter;
+    saveSettings();
+    applySettings();
+  })
+);
+document.querySelectorAll("[data-set-theme]").forEach((btn) =>
+  btn.addEventListener("click", () => {
+    settings.theme = btn.dataset.setTheme;
+    saveSettings();
+    applySettings();
+  })
+);
+document.getElementById("setTempUnit").addEventListener("change", (e) => {
+  settings.tempUnit = e.target.value;
+  saveSettings();
+  applySettings();
+});
+document.getElementById("setRefreshMs").addEventListener("change", (e) => {
+  settings.refreshMs = Number(e.target.value) || 2500;
+  saveSettings();
+  restartStatsTimer();
+});
+document.getElementById("setCompact").addEventListener("change", (e) => {
+  settings.compact = e.target.checked;
+  saveSettings();
+  applySettings();
+});
+document.getElementById("setShowQuick").addEventListener("change", (e) => {
+  settings.showQuick = e.target.checked;
+  saveSettings();
+  applySettings();
+});
+document.getElementById("setShowProcs").addEventListener("change", (e) => {
+  settings.showProcs = e.target.checked;
+  saveSettings();
+  applySettings();
+});
+document.getElementById("btnResetSettings").addEventListener("click", () => {
+  settings = { ...DEFAULT_SETTINGS };
+  saveSettings();
+  applySettings();
+  restartStatsTimer();
+  toast("Settings reset to defaults.", "ok");
+});
+
+// Startup Apps
+async function loadStartupApps() {
+  const list = document.getElementById("startupList");
+  if (!list) return;
+  try {
+    const data = await api("/api/startup");
+    startupItems = data.items || [];
+    const autostartChk = document.getElementById("setAutostart");
+    if (autostartChk) autostartChk.checked = Boolean(data.self_enabled);
+    document.getElementById("startupCount").textContent = `${startupItems.length} ${startupItems.length === 1 ? "app" : "apps"}`;
+    if (!startupItems.length) {
+      list.innerHTML = `<div class="muted">No startup apps found in ~/.config/autostart. Click "+ Add App" to add one.</div>`;
+      return;
+    }
+    list.innerHTML = startupItems
+      .map(
+        (item) => `<div class="startup-item">
+          <div class="startup-info">
+            <div class="startup-title">
+              ${escapeHtml(item.name)}
+              ${item.is_self ? `<span class="chip emerald-chip">This app</span>` : ""}
+              <span class="chip">${item.enabled ? "Enabled" : "Disabled"}</span>
+            </div>
+            ${item.comment ? `<div class="startup-desc">${escapeHtml(item.comment)}</div>` : ""}
+            <div class="startup-exec">${escapeHtml(item.exec || item.file)}</div>
+          </div>
+          <div class="startup-actions">
+            <label class="switch" title="${item.enabled ? "Disable" : "Enable"} ${escapeHtml(item.name)}">
+              <input type="checkbox" data-startup-toggle="${escapeHtml(item.file)}" ${item.enabled ? "checked" : ""} />
+              <span class="slider"></span>
+            </label>
+            <button class="btn-danger" data-startup-remove="${escapeHtml(item.file)}" data-startup-name="${escapeHtml(item.name)}">Remove</button>
+          </div>
+        </div>`
+      )
+      .join("");
+  } catch (err) {
+    list.innerHTML = `<div class="muted">Failed to load startup apps: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+document.getElementById("btnRefreshStartup").addEventListener("click", loadStartupApps);
+
+document.getElementById("startupList").addEventListener("change", async (e) => {
+  const chk = e.target.closest("[data-startup-toggle]");
+  if (!chk) return;
+  const file = chk.dataset.startupToggle;
+  const enabled = chk.checked;
+  try {
+    const res = await api("/api/startup/toggle", { method: "POST", body: JSON.stringify({ file, enabled }) });
+    const autostartChk = document.getElementById("setAutostart");
+    if (autostartChk) autostartChk.checked = Boolean(res.self_enabled);
+    toast(`${enabled ? "Enabled" : "Disabled"} ${file}.`, "ok");
+    loadStartupApps();
+  } catch (err) {
+    chk.checked = !enabled;
+    toast(`Failed to update startup app: ${err.message}`, "err");
+  }
+});
+
+document.getElementById("startupList").addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-startup-remove]");
+  if (!btn) return;
+  const file = btn.dataset.startupRemove;
+  const name = btn.dataset.startupName;
+  openConfirm({
+    title: `Remove ${name} from Startup?`,
+    desc: `Removes ~/.config/autostart/${file}. The app itself will stay installed.`,
+    cmd: `rm ~/.config/autostart/${file}`,
+    confirmLabel: "Remove",
+    onConfirm: async () => {
+      const res = await api("/api/startup/remove", { method: "POST", body: JSON.stringify({ file }) });
+      const autostartChk = document.getElementById("setAutostart");
+      if (autostartChk) autostartChk.checked = Boolean(res.self_enabled);
+      toast(`Removed ${name} from Startup.`, "ok");
+      loadStartupApps();
+    },
+  });
+});
+
+function renderAvailableLaunchers() {
+  const q = document.getElementById("startupPickerSearch").value.trim().toLowerCase();
+  const list = document.getElementById("startupPickerList");
+  const filtered = availableLaunchers.filter(
+    (a) => !q || a.name.toLowerCase().includes(q) || a.file.toLowerCase().includes(q) || a.comment.toLowerCase().includes(q)
+  );
+  if (!filtered.length) {
+    list.innerHTML = `<div class="muted">No matching apps available to add.</div>`;
+    return;
+  }
+  list.innerHTML = filtered
+    .slice(0, 80)
+    .map(
+      (a) => `<div class="picker-item">
+        <div>
+          <strong>${escapeHtml(a.name)}</strong>
+          <span>${escapeHtml(a.comment || a.file)}</span>
+        </div>
+        <button class="btn-primary" data-startup-add="${escapeHtml(a.file)}">Add</button>
+      </div>`
+    )
+    .join("");
+}
+
+document.getElementById("btnOpenAddStartup").addEventListener("click", async () => {
+  document.getElementById("addStartupModal").classList.remove("hidden");
+  document.getElementById("startupPickerSearch").value = "";
+  document.getElementById("startupPickerList").innerHTML = `<div class="muted">Loading installed applications…</div>`;
+  try {
+    const data = await api("/api/startup/available");
+    availableLaunchers = data.apps || [];
+    renderAvailableLaunchers();
+  } catch (err) {
+    document.getElementById("startupPickerList").innerHTML = `<div class="muted">Error: ${escapeHtml(err.message)}</div>`;
+  }
+});
+
+document.getElementById("addStartupClose").addEventListener("click", () =>
+  document.getElementById("addStartupModal").classList.add("hidden")
+);
+document.getElementById("addStartupModal").addEventListener("click", (e) => {
+  if (e.target.id === "addStartupModal") document.getElementById("addStartupModal").classList.add("hidden");
+});
+document.getElementById("startupPickerSearch").addEventListener("input", renderAvailableLaunchers);
+document.getElementById("startupPickerList").addEventListener("click", async (e) => {
+  const btn = e.target.closest("[data-startup-add]");
+  if (!btn) return;
+  const file = btn.dataset.startupAdd;
+  btn.disabled = true;
+  try {
+    await api("/api/startup/add", { method: "POST", body: JSON.stringify({ file }) });
+    document.getElementById("addStartupModal").classList.add("hidden");
+    toast("Added app to Startup.", "ok");
+    loadStartupApps();
+  } catch (err) {
+    btn.disabled = false;
+    toast(`Failed to add app: ${err.message}`, "err");
+  }
+});
+
+// App Settings: Start on Login, Auto RAM Trim, Program Updates
+function updateAutoTrimUi(enabled, threshold, lastTs) {
+  const chip = document.getElementById("autoTrimStatusChip");
+  const val = document.getElementById("setAutoRamVal");
+  const meta = document.getElementById("autoTrimMeta");
+  if (val) val.textContent = `${threshold}%`;
+  if (chip) {
+    chip.textContent = enabled ? `Auto ≥ ${threshold}%` : "Off";
+    chip.className = `chip ${enabled ? "emerald-chip" : ""}`;
+  }
+  if (meta) {
+    const lastText = lastTs ? ` · Last run: ${new Date(lastTs * 1000).toLocaleTimeString()}` : "";
+    meta.textContent = `Triggers at ${threshold}% RAM usage (5 min cooldown)${lastText}.`;
+  }
+}
+
+async function loadAppSettings() {
+  try {
+    const s = await api("/api/settings/app");
+    const verLabel = s.app_version_label || "v1.1";
+    document.getElementById("brandVersion").textContent = verLabel;
+    document.getElementById("appVersionBadge").textContent = verLabel;
+    document.getElementById("appUpdateHeadline").textContent = `Bonjohr Optimizer ${verLabel}`;
+    document.getElementById("setAutostart").checked = Boolean(s.autostart_enabled);
+    document.getElementById("setAutoRamTrim").checked = Boolean(s.auto_ram_trim);
+    document.getElementById("setAutoRamThreshold").value = String(s.auto_ram_threshold || 85);
+    document.getElementById("setUpdateUrl").value = s.update_url || "";
+    const ghChip = document.getElementById("githubStatusChip");
+    if (ghChip) {
+      if (s.github_repo) {
+        ghChip.textContent = `GitHub: ${s.github_repo}`;
+        ghChip.className = "chip emerald-chip";
+      } else if (s.update_url && s.update_url.includes("api.github.com/repos/")) {
+        const m = s.update_url.match(/api\.github\.com\/repos\/([^/]+\/[^/]+)/);
+        ghChip.textContent = m ? `GitHub: ${m[1]}` : "GitHub: Linked";
+        ghChip.className = "chip emerald-chip";
+      } else {
+        ghChip.textContent = "GitHub: Not linked";
+        ghChip.className = "chip";
+      }
+    }
+    updateAutoTrimUi(Boolean(s.auto_ram_trim), Number(s.auto_ram_threshold || 85), Number(s.last_auto_trim_ts || 0));
+
+    const cl = document.getElementById("appChangelogList");
+    if (cl && Array.isArray(s.changelog)) {
+      cl.innerHTML = s.changelog.map((line) => `<li>${escapeHtml(line)}</li>`).join("");
+    }
+  } catch {}
+}
+
+document.getElementById("setAutostart").addEventListener("change", async (e) => {
+  const enabled = e.target.checked;
+  try {
+    await api("/api/settings/autostart", { method: "POST", body: JSON.stringify({ enabled }) });
+    toast(`Start on Login ${enabled ? "enabled" : "disabled"}.`, "ok");
+    if (currentView === "startup") loadStartupApps();
+  } catch (err) {
+    e.target.checked = !enabled;
+    toast(`Failed to update autostart: ${err.message}`, "err");
+  }
+});
+
+let autoRamSaveTimer = null;
+async function saveAutoRamSettings() {
+  const enabled = document.getElementById("setAutoRamTrim").checked;
+  const threshold = Number(document.getElementById("setAutoRamThreshold").value) || 85;
+  try {
+    const s = await api("/api/settings/app", {
+      method: "POST",
+      body: JSON.stringify({ auto_ram_trim: enabled, auto_ram_threshold: threshold }),
+    });
+    updateAutoTrimUi(Boolean(s.auto_ram_trim), Number(s.auto_ram_threshold), Number(s.last_auto_trim_ts || 0));
+  } catch (err) {
+    toast(`Failed to save Auto RAM Trim: ${err.message}`, "err");
+  }
+}
+
+document.getElementById("setAutoRamTrim").addEventListener("change", () => {
+  saveAutoRamSettings();
+  const enabled = document.getElementById("setAutoRamTrim").checked;
+  toast(`Auto RAM Trim ${enabled ? "enabled" : "disabled"}.`, "ok");
+});
+
+document.getElementById("setAutoRamThreshold").addEventListener("input", (e) => {
+  const thr = Number(e.target.value) || 85;
+  updateAutoTrimUi(document.getElementById("setAutoRamTrim").checked, thr, 0);
+  if (autoRamSaveTimer) clearTimeout(autoRamSaveTimer);
+  autoRamSaveTimer = setTimeout(saveAutoRamSettings, 250);
+});
+
+document.getElementById("setUpdateUrl").addEventListener("change", async (e) => {
+  const url = e.target.value.trim();
+  try {
+    const res = await api("/api/settings/app", { method: "POST", body: JSON.stringify({ update_url: url }) });
+    e.target.value = res.update_url || "";
+    loadAppSettings();
+    toast(url ? "Update URL saved." : "Update URL cleared.", "ok");
+  } catch (err) {
+    toast(err.message, "err");
+  }
+});
+
+document.getElementById("btnCheckProgramUpdate").addEventListener("click", async () => {
+  const btn = document.getElementById("btnCheckProgramUpdate");
+  const msg = document.getElementById("appUpdateMsg");
+  const badge = document.getElementById("appVersionBadge");
+  btn.disabled = true;
+  msg.textContent = "Checking for updates…";
+  try {
+    // Save latest URL input first if changed
+    const url = document.getElementById("setUpdateUrl").value.trim();
+    await api("/api/settings/app", { method: "POST", body: JSON.stringify({ update_url: url }) });
+    const res = await api("/api/app/update-check");
+    msg.textContent = res.message || `Version ${res.current_label} installed.`;
+    badge.textContent = res.update_available ? `${res.current_label} → ${res.latest_label}` : res.current_label;
+    toast(res.update_available ? `New version ${res.latest_label} available!` : `Up to date (${res.current_label}).`, res.update_available ? "info" : "ok");
+  } catch (err) {
+    msg.textContent = `Update check failed: ${err.message}`;
+    toast(err.message, "err");
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+// Boot
+initGauges();
+applySettings();
+loadAppSettings();
+loadDiscordStatus();
+refreshStats();
+restartStatsTimer();
