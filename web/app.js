@@ -679,7 +679,7 @@ function renderTaskManager() {
 
   const body = document.getElementById("tmBody");
   if (!rows.length) {
-    body.innerHTML = `<tr><td colspan="9" class="muted">${isGrouped ? "No matching apps found." : "No matching processes found."}</td></tr>`;
+    body.innerHTML = `<tr><td colspan="8" class="muted">${isGrouped ? "No matching apps found." : "No matching processes found."}</td></tr>`;
     return;
   }
   body.innerHTML = rows
@@ -697,7 +697,6 @@ function renderTaskManager() {
         <td><strong>${escapeHtml(p.name)}</strong></td>
         <td class="mono"><span class="cell-meter"><span class="cell-bar cpu"><i style="width:${cpuW.toFixed(0)}%"></i></span>${Number(p.cpu_pct || 0).toFixed(1)}%</span></td>
         <td class="mono">${Number(p.rss_mb || 0).toFixed(1)} MB</td>
-        <td class="mono">${Number(p.mem_pct || 0).toFixed(1)}%</td>
         <td class="mono">${p.gpu_pct > 0 ? `<span class="cell-meter"><span class="cell-bar gpu"><i style="width:${gpuW.toFixed(0)}%"></i></span>${p.gpu_pct}%</span>` : "—"}</td>
         <td class="mono">${p.vram_mb > 0 ? `<span class="gpu-tag">${p.vram_mb} MB</span>` : "—"}</td>
         <td class="muted" style="font-size:11.5px">${escapeHtml(typeLabel)}</td>
