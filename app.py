@@ -578,11 +578,185 @@ def force_stop_process(pid: int, force: bool = True) -> tuple[bool, int, str]:
         return False, 500, str(exc)
 
 
+_APP_NAME_MAP = {
+    "chrome": "Google Chrome",
+    "google-chrome": "Google Chrome",
+    "chromium": "Chromium",
+    "chromium-browser": "Chromium",
+    "brave": "Brave",
+    "brave-browser": "Brave",
+    "firefox": "Firefox",
+    "firefox-bin": "Firefox",
+    "msedge": "Microsoft Edge",
+    "vivaldi": "Vivaldi",
+    "vivaldi-bin": "Vivaldi",
+    "opera": "Opera",
+    "discord": "Discord",
+    "discord-phoenix": "Discord",
+    "discordcanary": "Discord Canary",
+    "discordptb": "Discord PTB",
+    "steam": "Steam",
+    "steamwebhelper": "Steam",
+    "spotify": "Spotify",
+    "code": "VS Code",
+    "codium": "VSCodium",
+    "waywallen": "Waywallen",
+    "owe-web": "Waywallen",
+    "dynamic-island": "Dynamic Island",
+    "telegram-desktop": "Telegram",
+    "obsidian": "Obsidian",
+    "vlc": "VLC",
+    "mpv": "mpv",
+    "obs": "OBS Studio",
+    "dolphin": "Dolphin",
+    "konsole": "Konsole",
+    "bazaar": "Bazaar",
+    "lutris": "Lutris",
+    "heroic": "Heroic",
+    "gamescope": "Gamescope",
+    "blender": "Blender",
+    "gimp": "GIMP",
+    "inkscape": "Inkscape",
+    "libreoffice": "LibreOffice",
+    "soffice.bin": "LibreOffice",
+    "anydesk": "AnyDesk",
+    "qbittorrent": "qBittorrent",
+    "thunderbird": "Thunderbird",
+    "audacity": "Audacity",
+    "kdenlive": "Kdenlive",
+    "prismlauncher": "Prism Launcher",
+    "vesktop": "Vesktop",
+}
+
+_NON_APP_SKIP = {
+    "systemd", "init", "kwin_wayland", "plasmashell", "plasma-keyboard",
+    "polkit-kde-auth", "polkitd", "kded6", "kded5", "ksecretd", "kdeconnectd",
+    "kactivitymanagerd", "ksmserver", "kwin_x11", "xwayland", "sddm", "sddm-helper",
+    "dbus-daemon", "dbus-broker", "dbus-broker-launch", "pipewire", "wireplumber",
+    "pipewire-pulse", "pulseaudio", "bwrap", "zypak-sandbox", "zypak-helper",
+    "chrome_crashpad", "chrome_crashpad_handler", "crashpad_handler",
+    "xdg-desktop-por", "xdg-document-po", "xdg-permission-", "xdg-dbus-proxy",
+    "at-spi-bus-laun", "at-spi2-registr", "gvfsd", "gvfs-udisks2-vo",
+    "org_kde_powerde", "cardwired", "accounts-daemon", "networkmanager",
+    "avahi-daemon", "bluetoothd", "udisksd", "upowerd", "thermald",
+    "tuned", "firewalld", "rsyslogd", "journald", "cron", "crond",
+    "bash", "sh", "zsh", "fish", "dash", "sleep", "cat", "ps", "grep",
+    "awk", "sed", "python3", "python", "node", "agy", "ssh", "ssh-agent",
+    "gpg-agent", "dconf-service", "tracker-miner-f", "baloo_file", "kglobalacceld",
+    "xembedsniproxy", "gmenudbusmenupr", "ksystemstats", "kscreen_backend",
+    "discovernotifier", "DiscoverNotifie", "digitalzen",
+}
+
+
+def _classify_app_name(name: str, cmdline: str) -> str | None:
+    low_name = (name or "").strip().lower()
+    low_cmd = (cmdline or "").lower()
+    if "digitalzen" in low_name or "digitalzen" in low_cmd:
+        return None
+    if "bonjohr-profile" in low_cmd or "bonjohr-optimizer" in low_cmd:
+        return "Bonjohr Optimizer"
+    if low_name in _APP_NAME_MAP:
+        return _APP_NAME_MAP[low_name]
+    if low_name in _NON_APP_SKIP or low_name.startswith(("kworker", "migration", "rcu_", "irq/", "cpuhp", "ksoftirqd")):
+        return None
+    # Hide internal Electron/Chromium sub-helpers whose comm might differ
+    if "crashpad" in low_name or low_name.startswith(("xdg-", "systemd-", "gvfs", "kio_", "kwallet", "kscreen", "drkonqi")):
+        return None
+    # Detect Wine/Proton games running as *.exe
+    if low_cmd and ".exe" in low_cmd:
+        m = re.search(r"([^/\\]+\.exe)", cmdline, re.IGNORECASE)
+        if m:
+            exe = m.group(1)
+            exe_low = exe.lower()
+            if exe_low not in ("winedevice.exe", "services.exe", "plugplay.exe", "svchost.exe", "rpcss.exe", "explorer.exe", "tabtip.exe", "conhost.exe", "wineboot.exe", "start.exe"):
+                return exe[:-4].replace("_", " ").strip() or exe
+    # Only include recognized apps or user-launched Flatpak/AppImage/GUI binaries
+    if "/app/bin/" in low_cmd or "/app/extra/" in low_cmd or "/tmp/.mount_" in low_cmd:
+        return name.replace("-", " ").title()
+    return None
+
+
+def _group_processes_into_apps(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    groups: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        pid = r["pid"]
+        cmdline = _read_proc_cmdline(pid)
+        app_name = _classify_app_name(r["name"], cmdline)
+        if not app_name:
+            continue
+        is_stoppable = _is_owned_by_me(pid) and not _is_protected_process(pid, r["name"], cmdline)
+        g = groups.get(app_name)
+        if not g:
+            groups[app_name] = {
+                "pid": pid,
+                "pids": [pid],
+                "proc_count": 1,
+                "name": app_name,
+                "cpu_pct": float(r["cpu_pct"]),
+                "rss_mb": float(r["rss_mb"]),
+                "mem_pct": float(r["mem_pct"]),
+                "gpu_pct": int(r["gpu_pct"]),
+                "gpu_mem_pct": int(r["gpu_mem_pct"]),
+                "vram_mb": int(r["vram_mb"]),
+                "gpu_type": r["gpu_type"],
+                "can_stop": is_stoppable,
+            }
+        else:
+            g["pids"].append(pid)
+            g["proc_count"] += 1
+            g["cpu_pct"] = round(g["cpu_pct"] + float(r["cpu_pct"]), 1)
+            g["rss_mb"] = round(g["rss_mb"] + float(r["rss_mb"]), 1)
+            g["mem_pct"] = round(g["mem_pct"] + float(r["mem_pct"]), 1)
+            g["gpu_pct"] = min(100, g["gpu_pct"] + int(r["gpu_pct"]))
+            g["gpu_mem_pct"] = min(100, max(g["gpu_mem_pct"], int(r["gpu_mem_pct"])))
+            g["vram_mb"] += int(r["vram_mb"])
+            if r["gpu_type"]:
+                if g["gpu_type"] and g["gpu_type"] != r["gpu_type"]:
+                    g["gpu_type"] = "C+G"
+                elif not g["gpu_type"]:
+                    g["gpu_type"] = r["gpu_type"]
+            if not is_stoppable:
+                g["can_stop"] = False
+    apps = list(groups.values())
+    apps.sort(key=lambda a: (a["cpu_pct"], a["gpu_pct"], a["rss_mb"]), reverse=True)
+    return apps
+
+
+def force_stop_processes(pids: list[int], force: bool = True, label: str = "") -> tuple[bool, int, str]:
+    clean_pids = sorted({int(p) for p in pids if isinstance(p, int) and p > 1})
+    if not clean_pids:
+        return False, 400, "No valid PIDs provided."
+    stopped = 0
+    for pid in clean_pids:
+        name = _read_proc_comm(pid)
+        cmdline = _read_proc_cmdline(pid)
+        if not name and not cmdline:
+            continue
+        if _is_protected_process(pid, name, cmdline):
+            return False, 403, "This app cannot be stopped."
+        if not _is_owned_by_me(pid):
+            return False, 403, "Permission denied (not owned by current user)."
+    sig = signal.SIGKILL if force else signal.SIGTERM
+    for pid in clean_pids:
+        try:
+            os.kill(pid, sig)
+            stopped += 1
+        except (ProcessLookupError, PermissionError, OSError):
+            continue
+    target_name = label or f"PID {clean_pids[0]}"
+    if stopped == 0:
+        return False, 404, f"{target_name} already exited."
+    noun = "process" if stopped == 1 else "processes"
+    return True, 200, f"Force stopped {target_name} ({stopped} {noun})."
+
+
 def get_task_manager() -> dict[str, Any]:
     rows = _collect_all_processes()
     for r in rows:
         r["can_stop"] = _is_owned_by_me(r["pid"]) and not _is_protected_process(r["pid"], r["name"])
+    apps = _group_processes_into_apps(rows)
     gpu_rows = [r for r in rows if r["gpu_pct"] > 0 or r["vram_mb"] > 0]
+    gpu_apps = [a for a in apps if a["gpu_pct"] > 0 or a["vram_mb"] > 0]
     gpu = read_gpu()
     mem = read_meminfo()
     # Keep payload snappy: send all GPU processes plus top 140 by CPU/RAM
@@ -597,8 +771,11 @@ def get_task_manager() -> dict[str, Any]:
                 selected.append(r)
     selected.sort(key=lambda r: (r["cpu_pct"], r["gpu_pct"], r["rss_mb"]), reverse=True)
     return {
+        "apps": apps,
         "processes": selected,
         "summary": {
+            "total_apps": len(apps),
+            "gpu_apps": len(gpu_apps),
             "total_procs": len(rows),
             "gpu_procs": len(gpu_rows),
             "mem_used_pct": mem["used_pct"],
@@ -748,10 +925,11 @@ def get_stats() -> dict[str, Any]:
         pass
     disks = get_cached("disks", 5.0, get_all_disks)
     all_procs = _collect_all_processes()
-    top_mem = sorted(all_procs, key=lambda r: r["rss_mb"], reverse=True)[:10]
-    top_cpu = sorted(all_procs, key=lambda r: (r["cpu_pct"], r["rss_mb"]), reverse=True)[:10]
+    apps = _group_processes_into_apps(all_procs)
+    top_mem = sorted(apps, key=lambda r: r["rss_mb"], reverse=True)[:10]
+    top_cpu = sorted(apps, key=lambda r: (r["cpu_pct"], r["rss_mb"]), reverse=True)[:10]
     top_gpu = sorted(
-        [r for r in all_procs if r["gpu_pct"] > 0 or r["vram_mb"] > 0],
+        [r for r in apps if r["gpu_pct"] > 0 or r["vram_mb"] > 0],
         key=lambda r: (r["gpu_pct"], r["vram_mb"], r["gpu_mem_pct"]),
         reverse=True,
     )[:10]
@@ -771,6 +949,7 @@ def get_stats() -> dict[str, Any]:
         "top_cpu": top_cpu,
         "top_gpu": top_gpu,
         "total_procs": len(all_procs),
+        "total_apps": len(apps),
     }
 
 
@@ -2350,8 +2529,18 @@ class BonjohrHandler(BaseHTTPRequestHandler):
             self.send_json(res)
 
         elif path == "/api/processes/kill":
-            raw_pid = body.get("pid")
             force = bool(body.get("force", True))
+            raw_pids = body.get("pids")
+            if isinstance(raw_pids, list) and raw_pids:
+                try:
+                    pids = [int(x) for x in raw_pids]
+                except (TypeError, ValueError):
+                    self.send_json({"error": "Invalid PID list."}, status=400)
+                    return
+                ok, code, msg = force_stop_processes(pids, force=force, label=str(body.get("label", "")))
+                self.send_json({"ok": ok, "message": msg} if ok else {"error": msg}, status=code)
+                return
+            raw_pid = body.get("pid")
             try:
                 pid = int(raw_pid)
             except (TypeError, ValueError):

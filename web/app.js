@@ -193,10 +193,10 @@ let activeJobPolls = new Map();
 let lastSeenAutoTrimJobId = null;
 let pendingConfirm = null;
 let overviewProcSort = "ram";
-let tmData = { processes: [], summary: {} };
+let tmData = { apps: [], processes: [], summary: {} };
 let tmSortKey = "cpu_pct";
 let tmSortDir = "desc";
-let tmFilter = "all";
+let tmFilter = "apps";
 let tmPaused = false;
 
 function fmtBytes(bytes) {
@@ -362,14 +362,13 @@ function renderOverviewProcs(s) {
   if (overviewProcSort === "cpu") rows = s.top_cpu || rows;
   if (overviewProcSort === "gpu") rows = s.top_gpu || [];
   if (!rows.length) {
-    tbody.innerHTML = `<tr><td colspan="6" class="muted">${overviewProcSort === "gpu" ? "No active GPU processes detected." : "No processes found."}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="5" class="muted">${overviewProcSort === "gpu" ? "No active GPU apps detected." : "No apps found."}</td></tr>`;
     return;
   }
   tbody.innerHTML = rows
     .map(
       (p) => `<tr>
-        <td class="mono">${p.pid}</td>
-        <td><strong>${escapeHtml(p.name)}</strong></td>
+        <td><strong>${escapeHtml(p.name)}</strong>${p.proc_count > 1 ? ` <span class="muted" style="font-size:11px">(${p.proc_count})</span>` : ""}</td>
         <td class="mono">${Number(p.cpu_pct || 0).toFixed(1)}%</td>
         <td class="mono">${Number(p.rss_mb || 0).toFixed(1)} MB <span class="muted">(${Number(p.mem_pct || 0).toFixed(1)}%)</span></td>
         <td class="mono">${p.gpu_pct > 0 ? `<span class="gpu-tag">${p.gpu_pct}%</span>` : "—"}</td>
@@ -638,18 +637,29 @@ async function loadTaskManager() {
 
 function renderTaskManager() {
   const sum = tmData.summary || {};
-  document.getElementById("tmTotalProcs").textContent = sum.total_procs ?? "—";
-  document.getElementById("tmGpuProcs").textContent = sum.gpu_procs ?? "—";
+  const isGrouped = tmFilter === "apps" || tmFilter === "gpu";
+  const lbl = document.getElementById("tmTotalLabel");
+  if (lbl) lbl.textContent = isGrouped ? "Running Apps" : "Total Processes";
+  document.getElementById("tmTotalProcs").textContent = isGrouped ? (sum.total_apps ?? "—") : (sum.total_procs ?? "—");
+  document.getElementById("tmGpuProcs").textContent = sum.gpu_apps ?? sum.gpu_procs ?? "—";
   document.getElementById("tmGpuUtil").textContent = `${sum.gpu_util_pct ?? 0}%`;
   document.getElementById("tmVram").textContent = `${sum.gpu_vram_used_mb ?? 0} / ${sum.gpu_vram_total_mb ?? 0} MB`;
 
+  const colFirst = document.getElementById("tmColFirst");
+  const colName = document.getElementById("tmColName");
+  if (colFirst) {
+    colFirst.textContent = isGrouped ? "Procs" : "PID";
+    colFirst.dataset.tmSort = isGrouped ? "proc_count" : "pid";
+  }
+  if (colName) colName.textContent = isGrouped ? "App" : "Process";
+
   const q = document.getElementById("tmSearch").value.trim().toLowerCase();
-  let rows = (tmData.processes || []).slice();
+  let rows = (isGrouped ? (tmData.apps || []) : (tmData.processes || [])).slice();
   if (tmFilter === "gpu") {
     rows = rows.filter((p) => p.gpu_pct > 0 || p.vram_mb > 0);
   }
   if (q) {
-    rows = rows.filter((p) => String(p.name).toLowerCase().includes(q) || String(p.pid).includes(q));
+    rows = rows.filter((p) => String(p.name).toLowerCase().includes(q) || (!isGrouped && String(p.pid).includes(q)));
   }
 
   const mult = tmSortDir === "asc" ? 1 : -1;
@@ -669,7 +679,7 @@ function renderTaskManager() {
 
   const body = document.getElementById("tmBody");
   if (!rows.length) {
-    body.innerHTML = `<tr><td colspan="9" class="muted">No matching processes found.</td></tr>`;
+    body.innerHTML = `<tr><td colspan="9" class="muted">${isGrouped ? "No matching apps found." : "No matching processes found."}</td></tr>`;
     return;
   }
   body.innerHTML = rows
@@ -677,11 +687,13 @@ function renderTaskManager() {
       const cpuW = Math.min(100, Number(p.cpu_pct || 0));
       const gpuW = Math.min(100, Number(p.gpu_pct || 0));
       const typeLabel = p.gpu_type ? (p.gpu_type === "C+G" ? "Compute + Graphics" : p.gpu_type === "G" ? "Graphics" : p.gpu_type === "C" ? "Compute" : p.gpu_type) : "—";
+      const pidsAttr = Array.isArray(p.pids) ? p.pids.join(",") : String(p.pid);
       const actionCell = p.can_stop
-        ? `<button class="btn-danger btn-xs" data-kill-pid="${p.pid}" data-kill-name="${escapeHtml(p.name)}">Force Stop</button>`
+        ? `<button class="btn-danger btn-xs" data-kill-pids="${escapeHtml(pidsAttr)}" data-kill-pid="${p.pid}" data-kill-name="${escapeHtml(p.name)}" data-kill-grouped="${isGrouped ? "1" : "0"}">Force Stop</button>`
         : `<span class="muted" style="font-size:11px">—</span>`;
+      const firstCell = isGrouped ? `${p.proc_count || 1}` : `${p.pid}`;
       return `<tr>
-        <td class="mono">${p.pid}</td>
+        <td class="mono">${firstCell}</td>
         <td><strong>${escapeHtml(p.name)}</strong></td>
         <td class="mono"><span class="cell-meter"><span class="cell-bar cpu"><i style="width:${cpuW.toFixed(0)}%"></i></span>${Number(p.cpu_pct || 0).toFixed(1)}%</span></td>
         <td class="mono">${Number(p.rss_mb || 0).toFixed(1)} MB</td>
@@ -698,18 +710,28 @@ function renderTaskManager() {
 document.getElementById("tmBody").addEventListener("click", (e) => {
   const btn = e.target.closest("[data-kill-pid]");
   if (!btn) return;
-  const pid = Number(btn.dataset.killPid);
-  const name = btn.dataset.killName || `PID ${pid}`;
+  const name = btn.dataset.killName || `App`;
+  const isGrouped = btn.dataset.killGrouped === "1";
+  const pids = (btn.dataset.killPids || String(btn.dataset.killPid))
+    .split(",")
+    .map((x) => Number(x.trim()))
+    .filter((n) => Number.isFinite(n) && n > 0);
   const isWin = window.__platformMeta?.platform === "windows";
+  const cmd = isGrouped && pids.length > 1
+    ? (isWin ? `taskkill /F (${pids.length} processes)` : `kill -9 ${pids.join(" ")}`)
+    : (isWin ? `taskkill /PID ${pids[0]} /F` : `kill -9 ${pids[0]}`);
   openConfirm({
     title: `Force Stop ${name}?`,
-    desc: `Immediately terminates ${name} (PID ${pid}). Any unsaved work in this app may be lost.`,
-    cmd: isWin ? `taskkill /PID ${pid} /F` : `kill -9 ${pid}`,
+    desc: isGrouped && pids.length > 1
+      ? `Immediately closes all ${pids.length} processes belonging to ${name}. Unsaved work may be lost.`
+      : `Immediately terminates ${name} (PID ${pids[0]}). Unsaved work may be lost.`,
+    cmd,
     confirmLabel: "Force Stop",
     onConfirm: async () => {
+      const payload = isGrouped ? { pids, label: name, force: true } : { pid: pids[0], force: true };
       const res = await api("/api/processes/kill", {
         method: "POST",
-        body: JSON.stringify({ pid, force: true }),
+        body: JSON.stringify(payload),
       });
       toast(res.message || `Stopped ${name}.`, "ok");
       loadTaskManager();

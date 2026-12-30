@@ -222,10 +222,10 @@
           <div class="table-wrap">
             <table>
               <thead>
-                <tr><th>PID</th><th>Process</th><th>CPU %</th><th>RAM</th><th>GPU %</th><th>VRAM</th></tr>
+                <tr><th>App</th><th>CPU %</th><th>RAM</th><th>GPU %</th><th>VRAM</th></tr>
               </thead>
               <tbody id="procBody">
-                <tr><td colspan="6" class="muted">Loading…</td></tr>
+                <tr><td colspan="5" class="muted">Loading…</td></tr>
               </tbody>
             </table>
           </div>
@@ -236,7 +236,7 @@
       <section class="view" id="view-taskmanager">
         <div class="grid-4 tm-summary">
           <div class="card tm-stat">
-            <span class="stat-label">Total Processes</span>
+            <span class="stat-label" id="tmTotalLabel">Running Apps</span>
             <strong id="tmTotalProcs">—</strong>
           </div>
           <div class="card tm-stat">
@@ -256,11 +256,12 @@
         <div class="card">
           <div class="card-head">
             <div class="tab-group mini-tabs" id="tmFilterTabs">
-              <button class="tab active" data-tm-filter="all">All Processes</button>
-              <button class="tab" data-tm-filter="gpu">GPU Only</button>
+              <button class="tab active" data-tm-filter="apps">Apps</button>
+              <button class="tab" data-tm-filter="gpu">GPU Apps</button>
+              <button class="tab" data-tm-filter="all">All Processes</button>
             </div>
             <div class="btn-row">
-              <input type="search" class="search-input" id="tmSearch" placeholder="Filter by name or PID…" />
+              <input type="search" class="search-input" id="tmSearch" placeholder="Filter by app or PID…" />
               <button class="btn-secondary" id="btnTmPause">Pause</button>
               <button class="btn-secondary" id="btnTmRefresh">Refresh</button>
             </div>
@@ -269,8 +270,8 @@
             <table class="tm-table">
               <thead>
                 <tr>
-                  <th class="sortable" data-tm-sort="pid">PID</th>
-                  <th class="sortable" data-tm-sort="name">Process</th>
+                  <th class="sortable" data-tm-sort="pid" id="tmColFirst">Procs</th>
+                  <th class="sortable" data-tm-sort="name" id="tmColName">App</th>
                   <th class="sortable active-sort desc" data-tm-sort="cpu_pct">CPU %</th>
                   <th class="sortable" data-tm-sort="rss_mb">RAM</th>
                   <th class="sortable" data-tm-sort="mem_pct">RAM %</th>

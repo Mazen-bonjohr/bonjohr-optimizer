@@ -580,10 +580,11 @@ def get_active_power_profile() -> str:
 def get_stats() -> dict[str, Any]:
     disks = get_cached("disks", 5.0, get_all_disks)
     all_procs = get_cached("all_procs", 1.8, _collect_all_processes)
-    top_mem = sorted(all_procs, key=lambda r: r["rss_mb"], reverse=True)[:10]
-    top_cpu = sorted(all_procs, key=lambda r: (r["cpu_pct"], r["rss_mb"]), reverse=True)[:10]
+    apps = _group_win_processes_into_apps(all_procs)
+    top_mem = sorted(apps, key=lambda r: r["rss_mb"], reverse=True)[:10]
+    top_cpu = sorted(apps, key=lambda r: (r["cpu_pct"], r["rss_mb"]), reverse=True)[:10]
     top_gpu = sorted(
-        [r for r in all_procs if r["gpu_pct"] > 0 or r["vram_mb"] > 0],
+        [r for r in apps if r["gpu_pct"] > 0 or r["vram_mb"] > 0],
         key=lambda r: (r["gpu_pct"], r["vram_mb"], r["gpu_mem_pct"]),
         reverse=True,
     )[:10]
@@ -605,6 +606,7 @@ def get_stats() -> dict[str, Any]:
         "top_cpu": top_cpu,
         "top_gpu": top_gpu,
         "total_procs": len(all_procs),
+        "total_apps": len(apps),
     }
 
 
@@ -652,11 +654,117 @@ def force_stop_process(pid: int, force: bool = True) -> tuple[bool, int, str]:
     return False, 400, err2 or out2 or f"Failed to stop PID {pid}."
 
 
+_WIN_APP_NAME_MAP = {
+    "chrome": "Google Chrome",
+    "msedge": "Microsoft Edge",
+    "brave": "Brave",
+    "firefox": "Firefox",
+    "opera": "Opera",
+    "vivaldi": "Vivaldi",
+    "discord": "Discord",
+    "discordcanary": "Discord Canary",
+    "discordptb": "Discord PTB",
+    "steam": "Steam",
+    "steamwebhelper": "Steam",
+    "spotify": "Spotify",
+    "code": "VS Code",
+    "obs64": "OBS Studio",
+    "vlc": "VLC",
+    "telegram": "Telegram",
+    "whatsapp": "WhatsApp",
+    "epicgameslauncher": "Epic Games",
+    "riotclientservices": "Riot Client",
+    "battle.net": "Battle.net",
+    "anydesk": "AnyDesk",
+    "blender": "Blender",
+    "qbittorrent": "qBittorrent",
+    "notepad": "Notepad",
+    "windowsterminal": "Windows Terminal",
+}
+
+_WIN_NON_APP_SKIP = {
+    "system", "idle", "system idle process", "svchost", "conhost", "csrss",
+    "wininit", "services", "lsass", "smss", "winlogon", "dwm", "registry",
+    "memory compression", "runtimebroker", "searchhost", "fontdrvhost",
+    "sihost", "ctfmon", "smartscreen", "taskhostw", "dllhost", "wmiprvse",
+    "spoolsv", "explorer", "shellexperiencehost", "startmenuexperiencehost",
+    "textinputhost", "widgetservice", "applicationframehost", "audiodg",
+    "python", "pythonw", "powershell", "cmd", "digitalzen",
+}
+
+
+def _group_win_processes_into_apps(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    groups: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        raw = str(r["name"] or "").strip()
+        low = raw.lower().removesuffix(".exe")
+        if "digitalzen" in low or low in _WIN_NON_APP_SKIP:
+            continue
+        app_name = _WIN_APP_NAME_MAP.get(low)
+        if not app_name:
+            if r["rss_mb"] >= 40 or r["gpu_pct"] > 0 or r["vram_mb"] > 0:
+                app_name = raw
+            else:
+                continue
+        can_stop = not _is_protected_process(r["pid"], raw)
+        g = groups.get(app_name)
+        if not g:
+            groups[app_name] = {
+                "pid": r["pid"],
+                "pids": [r["pid"]],
+                "proc_count": 1,
+                "name": app_name,
+                "cpu_pct": float(r["cpu_pct"]),
+                "rss_mb": float(r["rss_mb"]),
+                "mem_pct": float(r["mem_pct"]),
+                "gpu_pct": int(r["gpu_pct"]),
+                "gpu_mem_pct": int(r["gpu_mem_pct"]),
+                "vram_mb": int(r["vram_mb"]),
+                "gpu_type": r["gpu_type"],
+                "can_stop": can_stop,
+            }
+        else:
+            g["pids"].append(r["pid"])
+            g["proc_count"] += 1
+            g["cpu_pct"] = round(g["cpu_pct"] + float(r["cpu_pct"]), 1)
+            g["rss_mb"] = round(g["rss_mb"] + float(r["rss_mb"]), 1)
+            g["mem_pct"] = round(g["mem_pct"] + float(r["mem_pct"]), 1)
+            g["gpu_pct"] = min(100, g["gpu_pct"] + int(r["gpu_pct"]))
+            g["gpu_mem_pct"] = min(100, max(g["gpu_mem_pct"], int(r["gpu_mem_pct"])))
+            g["vram_mb"] += int(r["vram_mb"])
+            if r["gpu_type"] and not g["gpu_type"]:
+                g["gpu_type"] = r["gpu_type"]
+            if not can_stop:
+                g["can_stop"] = False
+    apps = list(groups.values())
+    apps.sort(key=lambda a: (a["cpu_pct"], a["gpu_pct"], a["rss_mb"]), reverse=True)
+    return apps
+
+
+def force_stop_processes(pids: list[int], force: bool = True, label: str = "") -> tuple[bool, int, str]:
+    clean = sorted({int(p) for p in pids if isinstance(p, int) and p > 4})
+    if not clean:
+        return False, 400, "No valid PIDs provided."
+    stopped = 0
+    for pid in clean:
+        ok, code, _ = force_stop_process(pid, force=force)
+        if code == 403:
+            return False, 403, "This app cannot be stopped."
+        if ok:
+            stopped += 1
+    if stopped == 0:
+        return False, 404, f"{label or 'App'} already exited."
+    noun = "process" if stopped == 1 else "processes"
+    return True, 200, f"Force stopped {label or 'app'} ({stopped} {noun})."
+
+
 def get_task_manager() -> dict[str, Any]:
     rows = _collect_all_processes()
     for r in rows:
         r["can_stop"] = not _is_protected_process(r["pid"], r["name"])
+    apps = _group_win_processes_into_apps(rows)
     gpu_rows = [r for r in rows if r["gpu_pct"] > 0 or r["vram_mb"] > 0]
+    gpu_apps = [a for a in apps if a["gpu_pct"] > 0 or a["vram_mb"] > 0]
     gpu = read_gpu()
     mem = read_meminfo()
     by_cpu = sorted(rows, key=lambda r: (r["cpu_pct"], r["gpu_pct"], r["rss_mb"]), reverse=True)
@@ -670,8 +778,11 @@ def get_task_manager() -> dict[str, Any]:
                 selected.append(r)
     selected.sort(key=lambda r: (r["cpu_pct"], r["gpu_pct"], r["rss_mb"]), reverse=True)
     return {
+        "apps": apps,
         "processes": selected,
         "summary": {
+            "total_apps": len(apps),
+            "gpu_apps": len(gpu_apps),
             "total_procs": len(rows),
             "gpu_procs": len(gpu_rows),
             "mem_used_pct": mem["used_pct"],
@@ -1690,12 +1801,23 @@ class BonjohrWinHandler(BaseHTTPRequestHandler):
         elif path == "/api/discord/activity":
             self.send_json(_discord_rpc.set_view(str(body.get("label", "Overview"))))
         elif path == "/api/processes/kill":
+            force = bool(body.get("force", True))
+            raw_pids = body.get("pids")
+            if isinstance(raw_pids, list) and raw_pids:
+                try:
+                    pids = [int(x) for x in raw_pids]
+                except (TypeError, ValueError):
+                    self.send_json({"error": "Invalid PID list."}, status=400)
+                    return
+                ok, code, msg = force_stop_processes(pids, force=force, label=str(body.get("label", "")))
+                self.send_json({"ok": ok, "message": msg} if ok else {"error": msg}, status=code)
+                return
             try:
                 pid = int(body.get("pid"))
             except (TypeError, ValueError):
                 self.send_json({"error": "Invalid PID."}, status=400)
                 return
-            ok, code, msg = force_stop_process(pid, force=bool(body.get("force", True)))
+            ok, code, msg = force_stop_process(pid, force=force)
             self.send_json({"ok": ok, "pid": pid, "message": msg} if ok else {"error": msg}, status=code)
         elif path == "/api/shutdown":
             _discord_rpc.close()
