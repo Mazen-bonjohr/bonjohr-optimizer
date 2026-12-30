@@ -19,6 +19,8 @@
   --radius: 14px;
   --sidebar-w: 236px;
   --card-alpha: 0.85;
+  --card-rgb: 17, 26, 46;
+  --card-rgb-2: 12, 19, 34;
   --mono: "Cascadia Code", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
@@ -27,18 +29,24 @@ body[data-theme="redline"] {
   --accent-2: #f59e0b;
   --cyan: #fb7185;
   --emerald: #f59e0b;
+  --card-rgb: 30, 14, 22;
+  --card-rgb-2: 20, 10, 16;
 }
 body[data-theme="violet"] {
   --accent: #a78bfa;
   --accent-2: #e879f9;
   --cyan: #a78bfa;
   --emerald: #e879f9;
+  --card-rgb: 22, 15, 38;
+  --card-rgb-2: 15, 10, 26;
 }
 body[data-theme="ice"] {
   --accent: #60a5fa;
   --accent-2: #cbd5e1;
   --cyan: #60a5fa;
   --emerald: #94a3b8;
+  --card-rgb: 15, 24, 38;
+  --card-rgb-2: 10, 17, 28;
 }
 body[data-theme="ramadan"] {
   --bg: #070614;
@@ -48,6 +56,8 @@ body[data-theme="ramadan"] {
   --emerald: #2dd4bf;
   --amber: #fbbf24;
   --violet: #c084fc;
+  --card-rgb: 22, 18, 36;
+  --card-rgb-2: 14, 12, 24;
 }
 body[data-theme="midnight"] {
   --bg: #000000;
@@ -56,6 +66,8 @@ body[data-theme="midnight"] {
   --accent-2: #818cf8;
   --cyan: #38bdf8;
   --emerald: #818cf8;
+  --card-rgb: 8, 10, 16;
+  --card-rgb-2: 4, 5, 10;
 }
 body[data-theme="matrix"] {
   --bg: #020804;
@@ -64,6 +76,9 @@ body[data-theme="matrix"] {
   --cyan: #22c55e;
   --emerald: #4ade80;
   --amber: #a3e635;
+  --violet: #10b981;
+  --card-rgb: 6, 18, 11;
+  --card-rgb-2: 3, 12, 7;
 }
 body[data-theme="christmas"] {
   --bg: #050b09;
@@ -73,6 +88,8 @@ body[data-theme="christmas"] {
   --emerald: #22c55e;
   --amber: #fbbf24;
   --violet: #f87171;
+  --card-rgb: 14, 24, 19;
+  --card-rgb-2: 10, 16, 13;
 }
 body[data-theme="christmas"] .titlebar {
   border-bottom-color: rgba(251, 191, 36, 0.22);
@@ -504,7 +521,7 @@ h3 { margin: 0 0 6px; font-size: 15px; font-weight: 650; color: #f8fafc; }
 
 .card {
   position: relative;
-  background: linear-gradient(180deg, rgba(17, 26, 46, var(--card-alpha)) 0%, rgba(12, 19, 34, var(--card-alpha)) 100%);
+  background: linear-gradient(180deg, rgba(var(--card-rgb), var(--card-alpha)) 0%, rgba(var(--card-rgb-2), var(--card-alpha)) 100%);
   backdrop-filter: blur(14px);
   border: 1px solid rgba(255, 255, 255, 0.075);
   border-radius: 16px;

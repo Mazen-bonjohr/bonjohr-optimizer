@@ -160,16 +160,22 @@ function applySettings() {
   if (glassVal) glassVal.textContent = `${glass}%`;
   updateSnowEffect(Boolean(settings.snow));
 
-  // Update theme colors on gauges
+  // Update theme colors on gauge arcs AND center hub rings
   const cs = getComputedStyle(document.body);
   const c1 = cs.getPropertyValue("--accent").trim() || "#22d3ee";
   const c2 = cs.getPropertyValue("--accent-2").trim() || "#10b981";
-  const arcColors = { gCpu: c1, gRam: c2, gGpu: "#f59e0b", gDisk: "#a78bfa", gPrev: c1 };
+  const c3 = cs.getPropertyValue("--amber").trim() || "#f59e0b";
+  const c4 = cs.getPropertyValue("--violet").trim() || "#a78bfa";
+  const arcColors = { gCpu: c1, gRam: c2, gGpu: c3, gDisk: c4, gPrev: c1 };
   for (const [id, col] of Object.entries(arcColors)) {
     const arc = document.getElementById(`${id}Arc`);
     if (arc) {
       arc.dataset.baseColor = col;
       arc.setAttribute("stroke", col);
+    }
+    const ring = document.querySelector(`#${id}Needle circle`);
+    if (ring) {
+      ring.setAttribute("stroke", col);
     }
   }
   updateCarGauge("gPrev", 68, "68%");
