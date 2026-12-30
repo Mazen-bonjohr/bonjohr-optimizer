@@ -13,11 +13,12 @@ const VIEW_META = {
   settings: ["Settings", "Customize meters, updates, autostart, auto RAM trim & layout"],
 };
 
+const FAST_REFRESH_MS = 1000;
+
 const DEFAULT_SETTINGS = {
   meterStyle: "line",
   theme: "cyber",
   tempUnit: "C",
-  refreshMs: 2500,
   compact: false,
   showQuick: true,
   showProcs: true,
@@ -143,8 +144,6 @@ function applySettings() {
 
   const tempSel = document.getElementById("setTempUnit");
   if (tempSel) tempSel.value = settings.tempUnit;
-  const refSel = document.getElementById("setRefreshMs");
-  if (refSel) refSel.value = String(settings.refreshMs);
   const cmpChk = document.getElementById("setCompact");
   if (cmpChk) cmpChk.checked = Boolean(settings.compact);
   const qkChk = document.getElementById("setShowQuick");
@@ -178,7 +177,7 @@ function restartStatsTimer() {
     if (currentView === "taskmanager" && !tmPaused) {
       loadTaskManager();
     }
-  }, Number(settings.refreshMs) || 2500);
+  }, FAST_REFRESH_MS);
 }
 
 let currentView = "overview";
@@ -1056,11 +1055,6 @@ document.getElementById("setTempUnit").addEventListener("change", (e) => {
   settings.tempUnit = e.target.value;
   saveSettings();
   applySettings();
-});
-document.getElementById("setRefreshMs").addEventListener("change", (e) => {
-  settings.refreshMs = Number(e.target.value) || 2500;
-  saveSettings();
-  restartStatsTimer();
 });
 document.getElementById("setCompact").addEventListener("change", (e) => {
   settings.compact = e.target.checked;
