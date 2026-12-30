@@ -861,13 +861,22 @@ document.getElementById("overviewSortTabs").addEventListener("click", (e) => {
   if (lastStats) renderOverviewProcs(lastStats);
 });
 
+let _tmInFlight = false;
 async function loadTaskManager() {
+  if (_tmInFlight) return;
+  _tmInFlight = true;
   try {
     tmData = await api("/api/processes");
     renderTaskManager();
   } catch (err) {
-    const body = document.getElementById("tmBody");
-    if (body) body.innerHTML = `<tr><td colspan="8" class="muted">Failed to load processes: ${escapeHtml(err.message)}</td></tr>`;
+    // Keep last good snapshot on transient poll errors instead of flashing an empty error row
+    const hasRows = (tmData.apps && tmData.apps.length > 0) || (tmData.processes && tmData.processes.length > 0);
+    if (!hasRows) {
+      const body = document.getElementById("tmBody");
+      if (body) body.innerHTML = `<tr><td colspan="8" class="muted">Failed to load processes: ${escapeHtml(err.message)}</td></tr>`;
+    }
+  } finally {
+    _tmInFlight = false;
   }
 }
 

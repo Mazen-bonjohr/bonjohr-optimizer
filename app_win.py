@@ -154,6 +154,7 @@ _cache_lock = threading.Lock()
 _static_cache: dict[str, Any] = {}
 _jobs_lock = threading.Lock()
 _jobs: dict[str, dict[str, Any]] = {}
+_proc_lock = threading.Lock()
 _prev_proc_cpu: dict[int, tuple[float, float]] = {}
 _prev_sys_cpu: tuple[int, int] | None = None
 
@@ -571,6 +572,11 @@ def _enum_win_pids() -> list[tuple[int, str]]:
 
 
 def _collect_all_processes() -> list[dict[str, Any]]:
+    with _proc_lock:
+        return _collect_all_processes_locked()
+
+
+def _collect_all_processes_locked() -> list[dict[str, Any]]:
     if os.name != "nt":
         return []
     gpu_map = get_gpu_processes()
@@ -998,7 +1004,7 @@ def force_stop_processes(pids: list[int], force: bool = True, label: str = "") -
 
 
 def get_task_manager() -> dict[str, Any]:
-    rows = _collect_all_processes()
+    rows = [dict(r) for r in get_cached("all_procs", 1.5, _collect_all_processes)]
     for r in rows:
         r["can_stop"] = not _is_protected_process(r["pid"], r["name"])
     apps = _group_win_processes_into_apps(rows)

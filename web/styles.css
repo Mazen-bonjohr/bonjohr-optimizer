@@ -290,7 +290,8 @@ body[data-meter="gauge"] .stat-card .stat-head-row { justify-content: space-betw
 /* Task Manager */
 .head-with-tabs { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .mini-tabs .tab { padding: 4px 10px; font-size: 11.5px; }
-.tm-summary .tm-stat { display: flex; flex-direction: column; gap: 4px; padding: 14px 16px; }
+.tm-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.tm-summary .tm-stat { display: flex; flex-direction: column; gap: 4px; padding: 14px 16px; min-width: 0; }
 .tm-summary .tm-stat strong { font-size: 22px; font-weight: 800; color: #f8fafc; font-variant-numeric: tabular-nums; }
 .tm-table-wrap { max-height: calc(100vh - 300px); overflow-y: auto; }
 .tm-table thead th { position: sticky; top: 0; background: #0d1526; z-index: 2; }
