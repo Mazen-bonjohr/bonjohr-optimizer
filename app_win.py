@@ -608,8 +608,54 @@ def get_stats() -> dict[str, Any]:
     }
 
 
+_WIN_PROTECTED_NAMES = {
+    "system", "idle", "system idle process", "csrss", "wininit",
+    "services", "lsass", "smss", "winlogon", "dwm", "registry", "memory compression",
+}
+
+
+def _is_protected_process(pid: int, name: str, cmdline: str = "") -> bool:
+    if pid <= 4 or pid == os.getpid():
+        return True
+    low_name = (name or "").strip().lower().removesuffix(".exe")
+    low_cmd = (cmdline or "").lower()
+    if low_name in _WIN_PROTECTED_NAMES:
+        return True
+    if "bonjohr-optimizer" in low_cmd or "bonjohr-profile" in low_cmd or "app_win.py" in low_cmd:
+        return True
+    if "digitalzen" in low_name or "digitalzen" in low_cmd:
+        return True
+    return False
+
+
+def force_stop_process(pid: int, force: bool = True) -> tuple[bool, int, str]:
+    if not isinstance(pid, int) or pid <= 4:
+        return False, 400, "Invalid PID."
+    name = ""
+    cmdline = ""
+    rc, out, _ = run_ps(f"$p = Get-CimInstance Win32_Process -Filter 'ProcessId={pid}'; if ($p) {{ @{{name=$p.Name; cmd=$p.CommandLine}} | ConvertTo-Json -Compress }}", timeout=6)
+    if rc == 0 and out:
+        try:
+            d = json.loads(out)
+            name = str(d.get("name") or "")
+            cmdline = str(d.get("cmd") or "")
+        except Exception:
+            pass
+    if _is_protected_process(pid, name, cmdline):
+        return False, 403, "This process cannot be stopped."
+    args = ["taskkill", "/PID", str(pid)]
+    if force:
+        args.append("/F")
+    rc2, out2, err2 = run_cmd(args, timeout=10)
+    if rc2 == 0:
+        return True, 200, out2 or f"Stopped PID {pid}."
+    return False, 400, err2 or out2 or f"Failed to stop PID {pid}."
+
+
 def get_task_manager() -> dict[str, Any]:
     rows = _collect_all_processes()
+    for r in rows:
+        r["can_stop"] = not _is_protected_process(r["pid"], r["name"])
     gpu_rows = [r for r in rows if r["gpu_pct"] > 0 or r["vram_mb"] > 0]
     gpu = read_gpu()
     mem = read_meminfo()
@@ -1643,6 +1689,14 @@ class BonjohrWinHandler(BaseHTTPRequestHandler):
             self.send_json(_discord_rpc.configure(bool(body.get("enabled", False)), str(body.get("client_id", "")), bool(body.get("show_stats", True)), str(body.get("large_image", ""))))
         elif path == "/api/discord/activity":
             self.send_json(_discord_rpc.set_view(str(body.get("label", "Overview"))))
+        elif path == "/api/processes/kill":
+            try:
+                pid = int(body.get("pid"))
+            except (TypeError, ValueError):
+                self.send_json({"error": "Invalid PID."}, status=400)
+                return
+            ok, code, msg = force_stop_process(pid, force=bool(body.get("force", True)))
+            self.send_json({"ok": ok, "pid": pid, "message": msg} if ok else {"error": msg}, status=code)
         elif path == "/api/shutdown":
             _discord_rpc.close()
             self.send_json({"ok": True})

@@ -669,7 +669,7 @@ function renderTaskManager() {
 
   const body = document.getElementById("tmBody");
   if (!rows.length) {
-    body.innerHTML = `<tr><td colspan="8" class="muted">No matching processes found.</td></tr>`;
+    body.innerHTML = `<tr><td colspan="9" class="muted">No matching processes found.</td></tr>`;
     return;
   }
   body.innerHTML = rows
@@ -677,6 +677,9 @@ function renderTaskManager() {
       const cpuW = Math.min(100, Number(p.cpu_pct || 0));
       const gpuW = Math.min(100, Number(p.gpu_pct || 0));
       const typeLabel = p.gpu_type ? (p.gpu_type === "C+G" ? "Compute + Graphics" : p.gpu_type === "G" ? "Graphics" : p.gpu_type === "C" ? "Compute" : p.gpu_type) : "—";
+      const actionCell = p.can_stop
+        ? `<button class="btn-danger btn-xs" data-kill-pid="${p.pid}" data-kill-name="${escapeHtml(p.name)}">Force Stop</button>`
+        : `<span class="muted" style="font-size:11px">—</span>`;
       return `<tr>
         <td class="mono">${p.pid}</td>
         <td><strong>${escapeHtml(p.name)}</strong></td>
@@ -686,10 +689,33 @@ function renderTaskManager() {
         <td class="mono">${p.gpu_pct > 0 ? `<span class="cell-meter"><span class="cell-bar gpu"><i style="width:${gpuW.toFixed(0)}%"></i></span>${p.gpu_pct}%</span>` : "—"}</td>
         <td class="mono">${p.vram_mb > 0 ? `<span class="gpu-tag">${p.vram_mb} MB</span>` : "—"}</td>
         <td class="muted" style="font-size:11.5px">${escapeHtml(typeLabel)}</td>
+        <td style="text-align:right">${actionCell}</td>
       </tr>`;
     })
     .join("");
 }
+
+document.getElementById("tmBody").addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-kill-pid]");
+  if (!btn) return;
+  const pid = Number(btn.dataset.killPid);
+  const name = btn.dataset.killName || `PID ${pid}`;
+  const isWin = window.__platformMeta?.platform === "windows";
+  openConfirm({
+    title: `Force Stop ${name}?`,
+    desc: `Immediately terminates ${name} (PID ${pid}). Any unsaved work in this app may be lost.`,
+    cmd: isWin ? `taskkill /PID ${pid} /F` : `kill -9 ${pid}`,
+    confirmLabel: "Force Stop",
+    onConfirm: async () => {
+      const res = await api("/api/processes/kill", {
+        method: "POST",
+        body: JSON.stringify({ pid, force: true }),
+      });
+      toast(res.message || `Stopped ${name}.`, "ok");
+      loadTaskManager();
+    },
+  });
+});
 
 document.getElementById("tmFilterTabs").addEventListener("click", (e) => {
   const tab = e.target.closest("[data-tm-filter]");

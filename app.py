@@ -12,6 +12,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -504,8 +505,83 @@ def get_top_processes() -> list[dict[str, Any]]:
     return rows[:10]
 
 
+_PROTECTED_PROC_NAMES = {
+    "systemd",
+    "kwin_wayland",
+    "plasmashell",
+    "dbus-daemon",
+    "dbus-broker",
+    "dbus-broker-launch",
+    "polkitd",
+    "sddm",
+    "xwayland",
+    "init",
+}
+
+
+def _read_proc_cmdline(pid: int) -> str:
+    try:
+        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+        return raw.replace(b"\x00", b" ").decode("utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+
+
+def _read_proc_comm(pid: int) -> str:
+    try:
+        return Path(f"/proc/{pid}/comm").read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+
+
+def _is_protected_process(pid: int, name: str, cmdline: str = "") -> bool:
+    if pid <= 1 or pid == os.getpid():
+        return True
+    low_name = (name or "").strip().lower()
+    low_cmd = (cmdline or _read_proc_cmdline(pid)).lower()
+    if low_name in _PROTECTED_PROC_NAMES:
+        return True
+    if "bonjohr-optimizer" in low_cmd or "bonjohr-profile" in low_cmd:
+        return True
+    if "digitalzen" in low_name or "digitalzen" in low_cmd:
+        return True
+    return False
+
+
+def _is_owned_by_me(pid: int) -> bool:
+    try:
+        return Path(f"/proc/{pid}").stat().st_uid == os.getuid()
+    except OSError:
+        return False
+
+
+def force_stop_process(pid: int, force: bool = True) -> tuple[bool, int, str]:
+    if not isinstance(pid, int) or pid <= 1:
+        return False, 400, "Invalid PID."
+    name = _read_proc_comm(pid)
+    cmdline = _read_proc_cmdline(pid)
+    if not name and not cmdline:
+        return False, 404, "Process not found."
+    if _is_protected_process(pid, name, cmdline):
+        return False, 403, "This process cannot be stopped."
+    if not _is_owned_by_me(pid):
+        return False, 403, "Permission denied (not owned by current user)."
+    sig = signal.SIGKILL if force else signal.SIGTERM
+    try:
+        os.kill(pid, sig)
+        return True, 200, f"Sent {'SIGKILL' if force else 'SIGTERM'} to {name or pid} (PID {pid})."
+    except ProcessLookupError:
+        return False, 404, "Process already exited."
+    except PermissionError:
+        return False, 403, "Permission denied."
+    except OSError as exc:
+        return False, 500, str(exc)
+
+
 def get_task_manager() -> dict[str, Any]:
     rows = _collect_all_processes()
+    for r in rows:
+        r["can_stop"] = _is_owned_by_me(r["pid"]) and not _is_protected_process(r["pid"], r["name"])
     gpu_rows = [r for r in rows if r["gpu_pct"] > 0 or r["vram_mb"] > 0]
     gpu = read_gpu()
     mem = read_meminfo()
@@ -2272,6 +2348,17 @@ class BonjohrHandler(BaseHTTPRequestHandler):
         elif path == "/api/discord/activity":
             res = _discord_rpc.set_view(str(body.get("label", "Overview")))
             self.send_json(res)
+
+        elif path == "/api/processes/kill":
+            raw_pid = body.get("pid")
+            force = bool(body.get("force", True))
+            try:
+                pid = int(raw_pid)
+            except (TypeError, ValueError):
+                self.send_json({"error": "Invalid PID."}, status=400)
+                return
+            ok, code, msg = force_stop_process(pid, force=force)
+            self.send_json({"ok": ok, "pid": pid, "message": msg} if ok else {"error": msg}, status=code)
 
         elif path == "/api/settings/app":
             try:
