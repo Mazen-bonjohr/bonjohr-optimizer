@@ -18,7 +18,6 @@ const FAST_REFRESH_MS = 1000;
 const DEFAULT_SETTINGS = {
   meterStyle: "line",
   theme: "cyber",
-  tempUnit: "C",
   compact: false,
   showQuick: true,
   showProcs: true,
@@ -116,9 +115,6 @@ function initGauges() {
 }
 
 function fmtTemp(tempC) {
-  if (settings.tempUnit === "F") {
-    return `${Math.round((tempC * 9) / 5 + 32)}°F`;
-  }
   return `${tempC}°C`;
 }
 
@@ -142,8 +138,6 @@ function applySettings() {
   const styleChip = document.getElementById("settingsStyleChip");
   if (styleChip) styleChip.textContent = settings.meterStyle === "gauge" ? "Meter" : "Progress Line";
 
-  const tempSel = document.getElementById("setTempUnit");
-  if (tempSel) tempSel.value = settings.tempUnit;
   const cmpChk = document.getElementById("setCompact");
   if (cmpChk) cmpChk.checked = Boolean(settings.compact);
   const qkChk = document.getElementById("setShowQuick");
@@ -1051,11 +1045,6 @@ document.querySelectorAll("[data-set-theme]").forEach((btn) =>
     applySettings();
   })
 );
-document.getElementById("setTempUnit").addEventListener("change", (e) => {
-  settings.tempUnit = e.target.value;
-  saveSettings();
-  applySettings();
-});
 document.getElementById("setCompact").addEventListener("change", (e) => {
   settings.compact = e.target.checked;
   saveSettings();
