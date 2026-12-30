@@ -36,7 +36,7 @@
         </div>
         <div>
           <div class="brand-name">BONJOHR <span>OPT</span></div>
-          <div class="brand-sub">Bazzite Optimizer · <span id="brandVersion">v1.2</span></div>
+          <div class="brand-sub">Bazzite Optimizer · <span id="brandVersion">v1.3</span></div>
         </div>
       </div>
 
@@ -60,6 +60,11 @@
           <span class="nav-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M6 6l1 14a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-14"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
           </span> Temp Cleanup
+        </button>
+        <button class="nav-item" data-view="storage">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></svg>
+          </span> Storage Tools
         </button>
         <button class="nav-item" data-view="apps">
           <span class="nav-icon" aria-hidden="true">
@@ -289,6 +294,52 @@
 
       <!-- BOOST & RAM -->
       <section class="view" id="view-boost">
+        <div class="card gm-card">
+          <div class="card-head">
+            <div>
+              <h2>One-Click Game Mode Boost</h2>
+              <p class="hint no-margin">Apply gaming tuning, trim RAM, optimize internet &amp; optionally close heavy background apps.</p>
+            </div>
+            <button class="btn-primary" id="btnRunGameMode">Activate Game Mode</button>
+          </div>
+          <div class="gm-options">
+            <label class="gm-check"><input type="checkbox" id="gmPower" checked /><span>Gaming Performance Profile</span></label>
+            <label class="gm-check"><input type="checkbox" id="gmRam" checked /><span>Trim RAM Cache</span></label>
+            <label class="gm-check"><input type="checkbox" id="gmDns" checked /><span>Flush DNS &amp; Optimize Internet</span></label>
+          </div>
+          <div class="gm-apps-wrap" id="gmAppsWrap">
+            <div class="muted" style="font-size:12px">Optional — close background apps before gaming:</div>
+            <div class="gm-apps-list" id="gmAppsList"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Optimize Internet &amp; DNS</h2>
+              <p class="hint no-margin">Flush stale DNS caches, compare latency, or switch to fast public DNS.</p>
+            </div>
+            <div class="btn-row">
+              <span class="chip" id="dnsConnChip">DNS: —</span>
+              <button class="btn-primary" id="btnOptimizeInternet">Optimize Internet</button>
+            </div>
+          </div>
+          <div class="dns-grid">
+            <button class="choice-card dns-card" data-dns-preset="cloudflare">
+              <strong>Cloudflare (1.1.1.1)</strong>
+              <span id="dnsCfPing">Checking latency…</span>
+            </button>
+            <button class="choice-card dns-card" data-dns-preset="google">
+              <strong>Google (8.8.8.8)</strong>
+              <span id="dnsGgPing">Checking latency…</span>
+            </button>
+            <button class="choice-card dns-card" data-dns-preset="auto">
+              <strong>Automatic (ISP / Router)</strong>
+              <span>Use default router DNS</span>
+            </button>
+          </div>
+        </div>
+
         <div class="card">
           <div class="card-head">
             <h2>Live Memory Breakdown</h2>
@@ -359,6 +410,64 @@
           </div>
           <div class="cleanup-list" id="cleanupList">
             <div class="muted">Click Rescan to check reclaimable space…</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- STORAGE TOOLS -->
+      <section class="view" id="view-storage">
+        <div class="card">
+          <div class="card-head">
+            <div class="tab-group" id="storageTabs">
+              <button class="tab active" data-st-tab="analyzer">Disk Analyzer</button>
+              <button class="tab" data-st-tab="downloads">Downloads &amp; Duplicates</button>
+              <button class="tab" data-st-tab="orphans">Orphan Leftovers</button>
+            </div>
+            <div class="btn-row" id="storageRoots"></div>
+          </div>
+
+          <div class="st-panel active" id="st-analyzer">
+            <div class="st-toolbar">
+              <button class="btn-secondary" id="btnStUp">← Up</button>
+              <span class="mono st-path" id="stCurrentPath">—</span>
+              <button class="btn-secondary" id="btnStRescan">Rescan</button>
+            </div>
+            <div class="grid-2" style="margin-top:12px">
+              <div>
+                <h3 style="margin-bottom:8px">Largest Folders</h3>
+                <div class="picker-list st-list" id="stFolders"><div class="muted">Scanning…</div></div>
+              </div>
+              <div>
+                <h3 style="margin-bottom:8px">Largest Files</h3>
+                <div class="picker-list st-list" id="stFiles"><div class="muted">Scanning…</div></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="st-panel" id="st-downloads">
+            <div class="card-head compact">
+              <span class="chip" id="dlSummaryChip">Not scanned yet</span>
+              <div class="btn-row">
+                <button class="btn-secondary" id="btnScanDownloads">Scan Downloads</button>
+                <button class="btn-danger" id="btnDeleteDlSelected" style="padding:8px 13px">Move Selected to Trash</button>
+              </div>
+            </div>
+            <h3 style="margin:10px 0 8px">Old Installers &amp; Archives</h3>
+            <div class="picker-list st-list" id="dlInstallers"><div class="muted">Click "Scan Downloads" to inspect.</div></div>
+            <h3 style="margin:14px 0 8px">Exact Duplicate Files (SHA-256)</h3>
+            <div class="picker-list st-list" id="dlDuplicates"><div class="muted">No scan run yet.</div></div>
+          </div>
+
+          <div class="st-panel" id="st-orphans">
+            <div class="card-head compact">
+              <span class="chip" id="orphanSummaryChip">Not scanned yet</span>
+              <div class="btn-row">
+                <button class="btn-secondary" id="btnScanOrphans">Scan Orphan Leftovers</button>
+                <button class="btn-danger" id="btnDeleteOrphans" style="padding:8px 13px">Delete Selected</button>
+              </div>
+            </div>
+            <p class="hint no-margin" style="margin-bottom:10px">Finds leftover app data folders from apps that are no longer installed (skips Chrome &amp; Bonjohr).</p>
+            <div class="picker-list st-list" id="orphanList"><div class="muted">Click "Scan Orphan Leftovers" to inspect.</div></div>
           </div>
         </div>
       </section>
@@ -615,6 +724,16 @@
                   <span class="slider"></span>
                 </label>
               </div>
+              <div class="setting-row toggle-row">
+                <div>
+                  <strong>Close to System Tray</strong>
+                  <span>Keep Bonjohr running in the tray when you close the window so Auto RAM Trim stays active.</span>
+                </div>
+                <label class="switch" aria-label="Toggle Close to System Tray">
+                  <input type="checkbox" id="setCloseToTray" />
+                  <span class="slider"></span>
+                </label>
+              </div>
               <div class="setting-row range-row">
                 <div class="range-head">
                   <div>
@@ -637,13 +756,16 @@
               </div>
               <div class="btn-row">
                 <span class="chip" id="githubStatusChip">GitHub: Not linked</span>
-                <span class="chip emerald-chip" id="appVersionBadge">v1.2</span>
+                <span class="chip emerald-chip" id="appVersionBadge">v1.3</span>
               </div>
             </div>
             <div class="update-box">
               <div class="update-status-row">
-                <strong id="appUpdateHeadline">Bonjohr Optimizer v1.2</strong>
-                <button class="btn-secondary" id="btnCheckProgramUpdate">Check Updates</button>
+                <strong id="appUpdateHeadline">Bonjohr Optimizer v1.3</strong>
+                <div class="btn-row">
+                  <button class="btn-secondary" id="btnCheckProgramUpdate">Check Updates</button>
+                  <button class="btn-primary" id="btnSelfUpdate">Update Now</button>
+                </div>
               </div>
               <div class="muted update-msg" id="appUpdateMsg">Click "Check Updates" to verify your version.</div>
               <ul class="changelog-list" id="appChangelogList"></ul>

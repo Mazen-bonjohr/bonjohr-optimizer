@@ -17,52 +17,71 @@ if [[ -n "$EXISTING_WID" && -f "$PID_FILE" ]]; then
   fi
 fi
 
-# Close any orphaned bonjohr-optimizer window whose backend died
-if [[ -n "$EXISTING_WID" ]]; then
-  DISPLAY="${DISPLAY:-:0}" wmctrl -i -c "$EXISTING_WID" 2>/dev/null || true
-  for _ in $(seq 1 20); do
-    DISPLAY="${DISPLAY:-:0}" wmctrl -lx 2>/dev/null | grep -qi 'bonjohr-optimizer' || break
-    sleep 0.1
-  done
-fi
-
-# Stop previous backend cleanly if still running
-if [[ -f "$PID_FILE" ]]; then
+# Tray reopen mode: reuse running backend without restarting it
+REUSE_BACKEND=0
+if [[ "${1:-}" == "--reopen" && -f "$PID_FILE" && -f "$INFO_FILE" ]]; then
   OLD_PID="$(cat "$PID_FILE" 2>/dev/null || true)"
   if [[ -n "$OLD_PID" ]] && kill -0 "$OLD_PID" 2>/dev/null; then
-    kill "$OLD_PID" 2>/dev/null || true
-    sleep 0.2
+    if read -r STATUS P T <"$INFO_FILE" 2>/dev/null && [[ "$STATUS" == "READY" && -n "$P" && -n "$T" ]]; then
+      REUSE_BACKEND=1
+      PORT="$P"
+      TOKEN="$T"
+      SERVER_PID="$OLD_PID"
+    fi
   fi
 fi
 
-rm -f "$INFO_FILE"
-setsid python3 "$APP_DIR/app.py" </dev/null >"$INFO_FILE" 2>&1 &
-SERVER_PID=$!
-echo "$SERVER_PID" >"$PID_FILE"
+if [[ "$REUSE_BACKEND" == "0" ]]; then
+  # Close any orphaned bonjohr-optimizer window whose backend died
+  if [[ -n "$EXISTING_WID" ]]; then
+    DISPLAY="${DISPLAY:-:0}" wmctrl -i -c "$EXISTING_WID" 2>/dev/null || true
+    for _ in $(seq 1 20); do
+      DISPLAY="${DISPLAY:-:0}" wmctrl -lx 2>/dev/null | grep -qi 'bonjohr-optimizer' || break
+      sleep 0.1
+    done
+  fi
+
+  # Stop previous backend cleanly if still running
+  if [[ -f "$PID_FILE" ]]; then
+    OLD_PID="$(cat "$PID_FILE" 2>/dev/null || true)"
+    if [[ -n "$OLD_PID" ]] && kill -0 "$OLD_PID" 2>/dev/null; then
+      kill "$OLD_PID" 2>/dev/null || true
+      sleep 0.2
+    fi
+  fi
+
+  rm -f "$INFO_FILE"
+  setsid python3 "$APP_DIR/app.py" </dev/null >"$INFO_FILE" 2>&1 &
+  SERVER_PID=$!
+  echo "$SERVER_PID" >"$PID_FILE"
+
+  PORT=""
+  TOKEN=""
+  for _ in $(seq 1 50); do
+    if read -r STATUS P T <"$INFO_FILE" 2>/dev/null && [[ "$STATUS" == "READY" && -n "$P" && -n "$T" ]]; then
+      PORT="$P"
+      TOKEN="$T"
+      break
+    fi
+    sleep 0.1
+  done
+
+  if [[ -z "$PORT" || -z "$TOKEN" ]]; then
+    echo "Failed to start Bonjohr Optimizer backend:" >&2
+    cat "$INFO_FILE" >&2 || true
+    exit 1
+  fi
+fi
 
 cleanup() {
-  if kill -0 "$SERVER_PID" 2>/dev/null; then
-    kill "$SERVER_PID" 2>/dev/null || true
+  # Only kill backend if it is still running AND we aren't leaving it alive in tray mode
+  if [[ "$REUSE_BACKEND" == "0" ]] && kill -0 "$SERVER_PID" 2>/dev/null; then
+    if ! pgrep -f 'tray_helper\.py' >/dev/null 2>&1; then
+      kill "$SERVER_PID" 2>/dev/null || true
+    fi
   fi
 }
 trap cleanup EXIT INT TERM
-
-PORT=""
-TOKEN=""
-for _ in $(seq 1 50); do
-  if read -r STATUS P T <"$INFO_FILE" 2>/dev/null && [[ "$STATUS" == "READY" && -n "$P" && -n "$T" ]]; then
-    PORT="$P"
-    TOKEN="$T"
-    break
-  fi
-  sleep 0.1
-done
-
-if [[ -z "$PORT" || -z "$TOKEN" ]]; then
-  echo "Failed to start Bonjohr Optimizer backend:" >&2
-  cat "$INFO_FILE" >&2 || true
-  exit 1
-fi
 
 URL="http://127.0.0.1:${PORT}/?token=${TOKEN}"
 echo "Bonjohr Optimizer running at http://127.0.0.1:${PORT}"

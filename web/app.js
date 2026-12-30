@@ -6,6 +6,7 @@ const VIEW_META = {
   taskmanager: ["Task Manager", "See which apps are using CPU, RAM, GPU & VRAM right now"],
   boost: ["Boost & RAM", "Real Linux memory management, DNS cache & SSD TRIM"],
   cleanup: ["Temp Cleanup", "Remove safe user caches, stale downloads & unused runtimes"],
+  storage: ["Storage Tools", "Analyze disk space, clean Downloads, duplicates & orphaned app leftovers"],
   apps: ["App Remove", "Uninstall Flatpak apps and Homebrew formulae safely"],
   updates: ["App Update", "Keep Flatpak, Homebrew and Bazzite OS up to date"],
   startup: ["Startup Apps", "Control which apps launch automatically when you log in"],
@@ -310,6 +311,11 @@ function switchView(view) {
   api("/api/discord/activity", { method: "POST", body: JSON.stringify({ label: title }) }).catch(() => {});
 
   if (view === "cleanup" && cleanupItems.length === 0) loadCleanup();
+  if (view === "storage") loadStorageAnalyze();
+  if (view === "boost") {
+    loadGameModeApps();
+    loadDnsStatus();
+  }
   if (view === "apps" && installedApps.flatpak.length === 0 && installedApps.brew.length === 0) loadApps();
   if (view === "taskmanager") loadTaskManager();
   if (view === "startup") loadStartupApps();
@@ -897,6 +903,7 @@ document.getElementById("appsBody").addEventListener("click", async (e) => {
             <input type="checkbox" data-lp="${escapeHtml(item.path)}" ${item.default ? "checked" : ""} />
             <div class="dr-item-body">
               <div class="dr-path" title="${escapeHtml(item.path)}"><span class="dr-kind">${escapeHtml(item.kind)}</span>${escapeHtml(item.path)}</div>
+              ${item.warning ? `<div class="dr-warn">⚠ ${escapeHtml(item.warning)}</div>` : ""}
             </div>
             <span class="dr-size">${escapeHtml(item.size_human)}</span>
           </label>`
@@ -1026,7 +1033,11 @@ document.getElementById("winMax").addEventListener("click", () => {
 });
 document.getElementById("winClose").addEventListener("click", async () => {
   try {
-    await api("/api/shutdown", { method: "POST", body: "{}" });
+    const res = await api("/api/window/close", { method: "POST", body: "{}" });
+    if (res.mode === "tray") {
+      toast("Running in system tray.", "info");
+      return;
+    }
   } catch {}
   window.close();
 });
@@ -1370,6 +1381,8 @@ async function loadAppSettings() {
     document.getElementById("appVersionBadge").textContent = verLabel;
     document.getElementById("appUpdateHeadline").textContent = `Bonjohr Optimizer ${verLabel}`;
     document.getElementById("setAutostart").checked = Boolean(s.autostart_enabled);
+    const trayChk = document.getElementById("setCloseToTray");
+    if (trayChk) trayChk.checked = Boolean(s.close_to_tray);
     document.getElementById("setAutoRamTrim").checked = Boolean(s.auto_ram_trim);
     document.getElementById("setAutoRamThreshold").value = String(s.auto_ram_threshold || 85);
     document.getElementById("setUpdateUrl").value = s.update_url || "";
@@ -1468,6 +1481,318 @@ document.getElementById("btnCheckProgramUpdate").addEventListener("click", async
   } finally {
     btn.disabled = false;
   }
+});
+
+// Close to System Tray & Self-Update
+document.getElementById("setCloseToTray").addEventListener("change", async (e) => {
+  const enabled = e.target.checked;
+  try {
+    await api("/api/settings/app", { method: "POST", body: JSON.stringify({ close_to_tray: enabled }) });
+    toast(`Close to System Tray ${enabled ? "enabled" : "disabled"}.`, "ok");
+  } catch (err) {
+    e.target.checked = !enabled;
+    toast(err.message, "err");
+  }
+});
+
+document.getElementById("btnSelfUpdate").addEventListener("click", async () => {
+  const btn = document.getElementById("btnSelfUpdate");
+  btn.disabled = true;
+  try {
+    const res = await api("/api/app/self-update", { method: "POST", body: "{}" });
+    pollJob(res.job_id, (job) => {
+      btn.disabled = false;
+      if (job.status === "done") {
+        toast("Updated from GitHub! Reloading…", "ok");
+      }
+    });
+  } catch (err) {
+    btn.disabled = false;
+    toast(err.message, "err");
+  }
+});
+
+// Game Mode Boost
+async function loadGameModeApps() {
+  const host = document.getElementById("gmAppsList");
+  if (!host) return;
+  try {
+    const data = await api("/api/processes");
+    const apps = (data.apps || []).filter((a) => a.can_stop && a.rss_mb >= 50);
+    if (!apps.length) {
+      host.innerHTML = `<span class="muted" style="font-size:12px">No heavy background apps running.</span>`;
+      return;
+    }
+    host.innerHTML = apps
+      .map(
+        (a) => `<label class="gm-check">
+          <input type="checkbox" data-gm-pids="${escapeHtml((a.pids || [a.pid]).join(","))}" />
+          <span>${escapeHtml(a.name)} <span class="muted">(${a.rss_mb.toFixed(0)} MB)</span></span>
+        </label>`
+      )
+      .join("");
+  } catch {}
+}
+
+document.getElementById("btnRunGameMode").addEventListener("click", async () => {
+  const power_profile = document.getElementById("gmPower").checked;
+  const trim_ram = document.getElementById("gmRam").checked;
+  const flush_dns = document.getElementById("gmDns").checked;
+  const close_pids = [];
+  document.querySelectorAll("#gmAppsList input:checked").forEach((chk) => {
+    (chk.dataset.gmPids || "").split(",").forEach((id) => {
+      const n = Number(id.trim());
+      if (Number.isFinite(n) && n > 0) close_pids.push(n);
+    });
+  });
+  try {
+    const res = await api("/api/gamemode/run", {
+      method: "POST",
+      body: JSON.stringify({ power_profile, trim_ram, flush_dns, close_pids }),
+    });
+    pollJob(res.job_id, () => {
+      refreshStats();
+      loadGameModeApps();
+    });
+  } catch (err) {
+    toast(err.message, "err");
+  }
+});
+
+// Optimize Internet & DNS Switcher
+async function loadDnsStatus() {
+  try {
+    const d = await api("/api/network/dns-status");
+    const chip = document.getElementById("dnsConnChip");
+    if (chip) chip.textContent = d.dns_servers?.length ? `DNS: ${d.dns_servers.join(", ")}` : `DNS: Auto (${d.connection})`;
+    const cf = document.getElementById("dnsCfPing");
+    const gg = document.getElementById("dnsGgPing");
+    if (cf) cf.textContent = d.cloudflare_ms !== null ? `Ping: ${d.cloudflare_ms} ms` : "Timeout";
+    if (gg) gg.textContent = d.google_ms !== null ? `Ping: ${d.google_ms} ms` : "Timeout";
+    document.querySelectorAll("[data-dns-preset]").forEach((b) =>
+      b.classList.toggle("active", b.dataset.dnsPreset === d.preset)
+    );
+  } catch {}
+}
+
+document.getElementById("btnOptimizeInternet").addEventListener("click", async () => {
+  try {
+    const res = await api("/api/network/optimize", { method: "POST", body: "{}" });
+    pollJob(res.job_id, () => loadDnsStatus());
+  } catch (err) {
+    toast(err.message, "err");
+  }
+});
+
+document.querySelectorAll("[data-dns-preset]").forEach((btn) =>
+  btn.addEventListener("click", async () => {
+    const preset = btn.dataset.dnsPreset;
+    try {
+      const res = await api("/api/network/dns", { method: "POST", body: JSON.stringify({ preset }) });
+      pollJob(res.job_id, () => loadDnsStatus());
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  })
+);
+
+// Storage Tools
+let stCurrentPath = "";
+let stParentPath = "";
+
+document.getElementById("storageTabs").addEventListener("click", (e) => {
+  const tab = e.target.closest("[data-st-tab]");
+  if (!tab) return;
+  const target = tab.dataset.stTab;
+  document.querySelectorAll("#storageTabs .tab").forEach((t) => t.classList.toggle("active", t === tab));
+  document.querySelectorAll(".st-panel").forEach((p) => p.classList.toggle("active", p.id === `st-${target}`));
+  if (target === "downloads" && document.getElementById("dlSummaryChip").textContent === "Not scanned yet") loadDownloadsScan();
+  if (target === "orphans" && document.getElementById("orphanSummaryChip").textContent === "Not scanned yet") loadOrphans();
+});
+
+async function loadStorageAnalyze(path = stCurrentPath) {
+  const fHost = document.getElementById("stFolders");
+  const fiHost = document.getElementById("stFiles");
+  fHost.innerHTML = `<div class="muted">Scanning folders…</div>`;
+  fiHost.innerHTML = `<div class="muted">Scanning files…</div>`;
+  try {
+    const data = await api("/api/storage/analyze", { method: "POST", body: JSON.stringify({ path }) });
+    stCurrentPath = data.path;
+    stParentPath = data.parent || "";
+    document.getElementById("stCurrentPath").textContent = data.path;
+    document.getElementById("btnStUp").disabled = !stParentPath;
+
+    const rootsHost = document.getElementById("storageRoots");
+    rootsHost.innerHTML = (data.roots || [])
+      .map((r) => `<button class="btn-ghost-sm" data-st-root="${escapeHtml(r.path)}">${escapeHtml(r.label)}</button>`)
+      .join("");
+
+    const renderList = (items, host, isFolder) => {
+      if (!items.length) {
+        host.innerHTML = `<div class="muted">Empty.</div>`;
+        return;
+      }
+      host.innerHTML = items
+        .map(
+          (it) => `<div class="st-row">
+            <div class="st-row-info" ${isFolder ? `data-st-enter="${escapeHtml(it.path)}"` : ""}>
+              <strong title="${escapeHtml(it.path)}">${isFolder ? "📁 " : ""}${escapeHtml(it.name)}</strong>
+              <span>${escapeHtml(it.size_human)}</span>
+            </div>
+            <div class="btn-row">
+              <button class="btn-ghost-sm btn-xs" data-st-open="${escapeHtml(it.path)}">Open</button>
+              ${it.safe_delete ? `<button class="btn-danger btn-xs" data-st-del="${escapeHtml(it.path)}" data-st-name="${escapeHtml(it.name)}">Trash</button>` : ""}
+            </div>
+          </div>`
+        )
+        .join("");
+    };
+    renderList(data.folders || [], fHost, true);
+    renderList(data.files || [], fiHost, false);
+  } catch (err) {
+    fHost.innerHTML = `<div class="muted">Error: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+document.getElementById("btnStUp").addEventListener("click", () => {
+  if (stParentPath) loadStorageAnalyze(stParentPath);
+});
+document.getElementById("btnStRescan").addEventListener("click", () => loadStorageAnalyze(stCurrentPath));
+document.getElementById("storageRoots").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-st-root]");
+  if (b) loadStorageAnalyze(b.dataset.stRoot);
+});
+document.getElementById("st-analyzer").addEventListener("click", async (e) => {
+  const enter = e.target.closest("[data-st-enter]");
+  if (enter) {
+    loadStorageAnalyze(enter.dataset.stEnter);
+    return;
+  }
+  const open = e.target.closest("[data-st-open]");
+  if (open) {
+    api("/api/storage/open", { method: "POST", body: JSON.stringify({ path: open.dataset.stOpen }) }).catch((err) => toast(err.message, "err"));
+    return;
+  }
+  const del = e.target.closest("[data-st-del]");
+  if (del) {
+    const p = del.dataset.stDel;
+    const name = del.dataset.stName;
+    openConfirm({
+      title: `Move ${name} to Trash?`,
+      desc: "Moves this item to your Trash (or deletes on Windows).",
+      cmd: p,
+      confirmLabel: "Move to Trash",
+      onConfirm: async () => {
+        const res = await api("/api/storage/delete", { method: "POST", body: JSON.stringify({ paths: [p] }) });
+        toast(res.ok ? `Moved ${name} (${res.freed_human}).` : (res.errors || []).join(", "), res.ok ? "ok" : "err");
+        loadStorageAnalyze(stCurrentPath);
+      },
+    });
+  }
+});
+
+async function loadDownloadsScan() {
+  document.getElementById("dlSummaryChip").textContent = "Scanning…";
+  document.getElementById("dlInstallers").innerHTML = `<div class="muted">Scanning Downloads…</div>`;
+  document.getElementById("dlDuplicates").innerHTML = `<div class="muted">Hashing duplicate candidates…</div>`;
+  try {
+    const d = await api("/api/storage/downloads-scan");
+    document.getElementById("dlSummaryChip").textContent = `${d.installers.length} installers (${d.installer_total_human}) · ${d.duplicates.length} duplicate groups (${d.duplicate_total_human})`;
+    document.getElementById("dlInstallers").innerHTML = d.installers.length
+      ? d.installers
+          .map(
+            (it) => `<label class="dr-item">
+              <input type="checkbox" data-dl-path="${escapeHtml(it.path)}" />
+              <div class="dr-item-body"><div class="dr-path" title="${escapeHtml(it.path)}">${escapeHtml(it.name)}</div></div>
+              <span class="dr-size">${escapeHtml(it.size_human)}</span>
+            </label>`
+          )
+          .join("")
+      : `<div class="muted">No installers or archives found in Downloads.</div>`;
+    document.getElementById("dlDuplicates").innerHTML = d.duplicates.length
+      ? d.duplicates
+          .map(
+            (g) => `<div class="dupe-group">
+              <div class="dupe-head"><strong>SHA-256 ${escapeHtml(g.hash)}</strong><span>${escapeHtml(g.size_human)} each · save ${escapeHtml(g.reclaimable_human)}</span></div>
+              ${g.files
+                .map(
+                  (f, idx) => `<label class="dr-item">
+                    <input type="checkbox" data-dl-path="${escapeHtml(f.path)}" ${idx > 0 ? "checked" : ""} />
+                    <div class="dr-item-body"><div class="dr-path">${escapeHtml(f.name)} ${idx === 0 ? `<span class="chip" style="margin-left:6px">Original</span>` : ""}</div></div>
+                  </label>`
+                )
+                .join("")}
+            </div>`
+          )
+          .join("")
+      : `<div class="muted">No exact duplicate files found in Downloads.</div>`;
+  } catch (err) {
+    document.getElementById("dlSummaryChip").textContent = "Scan error";
+    toast(err.message, "err");
+  }
+}
+
+document.getElementById("btnScanDownloads").addEventListener("click", loadDownloadsScan);
+document.getElementById("btnDeleteDlSelected").addEventListener("click", () => {
+  const paths = [...document.querySelectorAll("#st-downloads input[data-dl-path]:checked")].map((c) => c.dataset.dlPath);
+  if (!paths.length) {
+    toast("Select at least one file first.", "err");
+    return;
+  }
+  openConfirm({
+    title: `Remove ${paths.length} selected file(s)?`,
+    desc: "Moves the selected Downloads installers/duplicates to Trash.",
+    cmd: paths.slice(0, 8).join("\n") + (paths.length > 8 ? `\n… +${paths.length - 8} more` : ""),
+    confirmLabel: "Move to Trash",
+    onConfirm: async () => {
+      const res = await api("/api/storage/delete", { method: "POST", body: JSON.stringify({ paths }) });
+      toast(`Removed ${res.removed} file(s) (${res.freed_human}).`, res.ok ? "ok" : "err");
+      loadDownloadsScan();
+    },
+  });
+});
+
+async function loadOrphans() {
+  document.getElementById("orphanSummaryChip").textContent = "Scanning…";
+  document.getElementById("orphanList").innerHTML = `<div class="muted">Checking uninstalled app data…</div>`;
+  try {
+    const d = await api("/api/cleanup/orphans");
+    document.getElementById("orphanSummaryChip").textContent = `${d.items.length} orphan(s) · ${d.total_human}`;
+    document.getElementById("orphanList").innerHTML = d.items.length
+      ? d.items
+          .map(
+            (it) => `<label class="dr-item">
+              <input type="checkbox" data-orphan-path="${escapeHtml(it.path)}" />
+              <div class="dr-item-body"><div class="dr-path" title="${escapeHtml(it.path)}"><span class="dr-kind">ORPHAN</span>${escapeHtml(it.id)} — ${escapeHtml(it.path)}</div></div>
+              <span class="dr-size">${escapeHtml(it.size_human)}</span>
+            </label>`
+          )
+          .join("")
+      : `<div class="muted">No orphaned app folders found!</div>`;
+  } catch (err) {
+    document.getElementById("orphanSummaryChip").textContent = "Scan error";
+    toast(err.message, "err");
+  }
+}
+
+document.getElementById("btnScanOrphans").addEventListener("click", loadOrphans);
+document.getElementById("btnDeleteOrphans").addEventListener("click", () => {
+  const paths = [...document.querySelectorAll("#orphanList input[data-orphan-path]:checked")].map((c) => c.dataset.orphanPath);
+  if (!paths.length) {
+    toast("Select at least one orphan folder first.", "err");
+    return;
+  }
+  openConfirm({
+    title: `Delete ${paths.length} orphan folder(s)?`,
+    desc: "Permanently deletes leftover data folders from uninstalled apps.",
+    cmd: paths.join("\n"),
+    confirmLabel: "Delete Selected",
+    onConfirm: async () => {
+      const res = await api("/api/cleanup/orphans-delete", { method: "POST", body: JSON.stringify({ paths }) });
+      toast(`Deleted ${res.removed} orphan folder(s) (${res.freed_human}).`, "ok");
+      loadOrphans();
+    },
+  });
 });
 
 // Boot

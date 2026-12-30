@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import ctypes.util
+import hashlib
 import json
 import mimetypes
 import os
@@ -32,14 +33,15 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = (BASE_DIR / "web").resolve()
 AUTH_TOKEN = secrets.token_urlsafe(24)
 
-APP_VERSION = "1.2.0"
-APP_VERSION_LABEL = "v1.2"
+APP_VERSION = "1.3.0"
+APP_VERSION_LABEL = "v1.3"
 APP_CHANGELOG = [
-    "Added synced Windows edition (app_win.py, launch.bat, sync.bat) sharing the exact same UI",
-    "Added Startup Apps manager (enable, disable, add, and remove login apps)",
-    "Direct in-app updates with Activity Log output (no confirmation popup, no Konsole)",
-    "Added Task Manager with live per-process CPU, RAM, GPU %, and VRAM tracking",
-    "Added Program Updates & GitHub linking, Start on Login / Start with Windows, and Auto RAM Trim (%)",
+    "Added One-Click Game Mode Boost (Gaming profile, RAM trim, DNS flush, optional background app close)",
+    "Added Optimize Internet & DNS Switcher (Cloudflare 1.1.1.1, Google 8.8.8.8, Auto + quick latency check)",
+    "Added Storage Analyzer (largest folders/files, Downloads installers, SHA-256 duplicate finder, Orphan leftovers)",
+    "Added One-Click GitHub Update Now button (git pull + automatic relaunch)",
+    "Added Close to System Tray option so Auto RAM Trim keeps running quietly in the background",
+    "Added Bonjohr profile safety warning when deep-removing Google Chrome",
 ]
 
 APP_CFG_PATH = HOME / ".config" / "bonjohr-optimizer" / "settings.json"
@@ -1378,7 +1380,10 @@ def scan_app_leftovers(manager: str, app_id: str, app_name: str = "") -> list[di
     if manager == "flatpak" and app_id:
         fp_data = HOME / ".var" / "app" / app_id
         if fp_data.exists():
-            add_item("data", fp_data, True)
+            is_chrome_self = app_id == "com.google.Chrome" and (fp_data / "config" / "bonjohr-profile").exists()
+            add_item("data", fp_data, default=not is_chrome_self)
+            if is_chrome_self and found:
+                found[-1]["warning"] = "Contains Bonjohr Optimizer's app window profile — uncheck unless you want to reset it."
 
     # 2. Exact / slug matches inside user config, data, and cache dirs
     roots = [
@@ -2123,6 +2128,7 @@ class AppSettings:
             "auto_ram_trim": False,
             "auto_ram_threshold": 85,
             "auto_ram_cooldown_sec": 300,
+            "close_to_tray": False,
             "update_url": "",
         }
         try:
@@ -2134,6 +2140,7 @@ class AppSettings:
                     defaults["auto_ram_threshold"] = max(50, min(95, thr))
                     cd = int(raw.get("auto_ram_cooldown_sec", 300))
                     defaults["auto_ram_cooldown_sec"] = max(60, min(3600, cd))
+                    defaults["close_to_tray"] = bool(raw.get("close_to_tray", False))
                     url = str(raw.get("update_url", "")).strip()
                     defaults["update_url"] = url[:300]
         except Exception:
@@ -2166,6 +2173,8 @@ class AppSettings:
         with self._lock:
             if "auto_ram_trim" in body:
                 self._config["auto_ram_trim"] = bool(body["auto_ram_trim"])
+            if "close_to_tray" in body:
+                self._config["close_to_tray"] = bool(body["close_to_tray"])
             if "auto_ram_threshold" in body:
                 try:
                     thr = int(body["auto_ram_threshold"])
@@ -2277,6 +2286,387 @@ class AppSettings:
 
 
 _app_settings = AppSettings()
+
+_tray_lock = threading.Lock()
+_tray_proc: subprocess.Popen | None = None
+_server_port_ref: list[int] = [0]
+
+
+def _start_tray_helper() -> bool:
+    global _tray_proc
+    with _tray_lock:
+        if _tray_proc and _tray_proc.poll() is None:
+            return True
+        sys_py = "/usr/bin/python3"
+        helper = str((BASE_DIR / "tray_helper.py").resolve())
+        icon = str((BASE_DIR / "icon-kde.png").resolve())
+        launcher = str((BASE_DIR / "launch.sh").resolve())
+        port = _server_port_ref[0]
+        if not port or not Path(sys_py).exists() or not Path(helper).exists():
+            return False
+        try:
+            _tray_proc = subprocess.Popen(
+                [sys_py, helper, "--port", str(port), "--token", AUTH_TOKEN, "--icon", icon, "--launcher", launcher],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            return True
+        except Exception:
+            return False
+
+
+def _stop_tray_helper() -> None:
+    global _tray_proc
+    with _tray_lock:
+        proc = _tray_proc
+        _tray_proc = None
+    if proc and proc.poll() is None:
+        try:
+            proc.terminate()
+        except Exception:
+            pass
+
+
+def _close_app_windows() -> None:
+    env = os.environ.copy()
+    env.setdefault("DISPLAY", ":0")
+    rc, out, _ = run_cmd(["wmctrl", "-lx"], timeout=4, env=env)
+    if rc == 0 and out:
+        for line in out.splitlines():
+            if _WINDOW_CLASS in line.lower():
+                parts = line.split()
+                if parts:
+                    run_cmd(["wmctrl", "-i", "-c", parts[0]], timeout=4, env=env)
+
+
+def _ping_ms(host: str) -> float | None:
+    rc, out, _ = run_cmd(["ping", "-c", "1", "-W", "1", host], timeout=3)
+    if rc == 0 and out:
+        m = re.search(r"time=([0-9.]+)\s*ms", out)
+        if m:
+            return round(float(m.group(1)), 1)
+    return None
+
+
+def _get_active_nm_connection() -> str:
+    rc, out, _ = run_cmd(["nmcli", "-t", "-f", "NAME,TYPE", "con", "show", "--active"], timeout=5)
+    if rc == 0 and out:
+        for line in out.splitlines():
+            if ":" in line:
+                name, ctype = line.rsplit(":", 1)
+                if ctype in ("802-3-ethernet", "802-11-wireless", "ethernet", "wifi"):
+                    return name
+    return ""
+
+
+def get_dns_status() -> dict[str, Any]:
+    con = _get_active_nm_connection()
+    dns_list: list[str] = []
+    if con:
+        rc, out, _ = run_cmd(["nmcli", "-g", "ipv4.dns", "con", "show", con], timeout=5)
+        if rc == 0 and out:
+            dns_list = [x.strip() for x in out.replace(",", " ").split() if x.strip()]
+    preset = "auto"
+    if dns_list and dns_list[0].startswith("1.1.1.1"):
+        preset = "cloudflare"
+    elif dns_list and dns_list[0].startswith("8.8.8.8"):
+        preset = "google"
+    elif dns_list:
+        preset = "custom"
+    cf_ms = _ping_ms("1.1.1.1")
+    gg_ms = _ping_ms("8.8.8.8")
+    return {
+        "connection": con or "Unknown",
+        "dns_servers": dns_list,
+        "preset": preset,
+        "cloudflare_ms": cf_ms,
+        "google_ms": gg_ms,
+    }
+
+
+def execute_dns_switch_job(job_id: str, preset: str) -> None:
+    con = _get_active_nm_connection()
+    if not con:
+        append_job_log(job_id, "ERROR: No active Ethernet/Wi-Fi NetworkManager connection found.")
+        finish_job(job_id, "error")
+        return
+    dns_map = {
+        "cloudflare": ("1.1.1.1 1.0.0.1", "yes"),
+        "google": ("8.8.8.8 8.8.4.4", "yes"),
+        "auto": ("", "no"),
+    }
+    servers, ignore_auto = dns_map[preset]
+    append_job_log(job_id, f"Connection: {con}")
+    cmd = ["nmcli", "con", "mod", con, "ipv4.dns", servers, "ipv4.ignore-auto-dns", ignore_auto]
+    rc = run_cmd_streaming(job_id, cmd, timeout=15)
+    if rc != 0:
+        append_job_log(job_id, "Retrying with administrator prompt (pkexec)...")
+        rc = run_cmd_streaming(job_id, ["pkexec"] + cmd, timeout=60)
+    if rc == 0:
+        run_cmd_streaming(job_id, ["nmcli", "con", "up", con], timeout=25)
+        run_cmd_streaming(job_id, ["resolvectl", "flush-caches"], timeout=15)
+        append_job_log(job_id, f"\nDNS switched to {preset} and cache flushed.")
+        finish_job(job_id, "done")
+    else:
+        finish_job(job_id, "error", {"exit_code": rc})
+
+
+def execute_optimize_internet_job(job_id: str) -> None:
+    append_job_log(job_id, "--- Flushing DNS cache ---")
+    rc = run_cmd_streaming(job_id, ["resolvectl", "flush-caches"], timeout=20)
+    if rc != 0:
+        append_job_log(job_id, "Retrying flush with pkexec...")
+        rc = run_cmd_streaming(job_id, ["pkexec", "resolvectl", "flush-caches"], timeout=60)
+    append_job_log(job_id, "\n--- Checking DNS latency ---")
+    cf = _ping_ms("1.1.1.1")
+    gg = _ping_ms("8.8.8.8")
+    append_job_log(job_id, f"Cloudflare (1.1.1.1): {f'{cf} ms' if cf is not None else 'timeout'}")
+    append_job_log(job_id, f"Google (8.8.8.8):     {f'{gg} ms' if gg is not None else 'timeout'}")
+    if cf is not None and gg is not None:
+        best = "Cloudflare (1.1.1.1)" if cf <= gg else "Google (8.8.8.8)"
+        append_job_log(job_id, f"Recommended fastest DNS: {best}")
+    append_job_log(job_id, "\nInternet optimization finished.")
+    finish_job(job_id, "done")
+
+
+def execute_gamemode_job(job_id: str, power_profile: bool, trim_ram: bool, flush_dns: bool, close_pids: list[int]) -> None:
+    if close_pids:
+        append_job_log(job_id, "--- Closing selected background apps ---")
+        ok, _, msg = force_stop_processes(close_pids, force=True, label="selected apps")
+        append_job_log(job_id, msg)
+    if power_profile:
+        append_job_log(job_id, "\n--- Switching to Gaming Performance profile ---")
+        rc = run_cmd_streaming(job_id, ["tuned-adm", "profile", "throughput-performance-bazzite"], timeout=20)
+        if rc != 0:
+            rc = run_cmd_streaming(job_id, ["pkexec", "tuned-adm", "profile", "throughput-performance-bazzite"], timeout=60)
+        with _cache_lock:
+            _static_cache.pop("power_profile", None)
+    if flush_dns:
+        append_job_log(job_id, "\n--- Flushing DNS cache ---")
+        rc = run_cmd_streaming(job_id, ["resolvectl", "flush-caches"], timeout=15)
+        if rc != 0:
+            run_cmd_streaming(job_id, ["pkexec", "resolvectl", "flush-caches"], timeout=45)
+    if trim_ram:
+        append_job_log(job_id, "\n--- Trimming RAM page cache ---")
+        run_cmd_streaming(job_id, ["pkexec", "sh", "-c", "sync && echo 3 > /proc/sys/vm/drop_caches"], timeout=60)
+    append_job_log(job_id, "\nGame Mode boost complete. Have fun!")
+    finish_job(job_id, "done")
+
+
+def _allowed_storage_roots() -> list[Path]:
+    roots = [HOME]
+    media_root = Path("/run/media") / os.environ.get("USER", HOME.name)
+    if media_root.is_dir():
+        for entry in media_root.iterdir():
+            if entry.is_dir() and not entry.is_symlink():
+                roots.append(entry.resolve())
+    return roots
+
+
+def _is_safe_storage_path(p: Path, allow_root: bool = False) -> bool:
+    try:
+        resolved = p.resolve()
+    except OSError:
+        return False
+    low = str(resolved).lower()
+    if "digitalzen" in low or "bonjohr-optimizer" in low:
+        return False
+    roots = _allowed_storage_roots()
+    if allow_root and resolved in roots:
+        return True
+    if resolved == HOME:
+        return False
+    if resolved.name.lower() in _SAFE_DIR_DENYLIST and resolved.parent == HOME:
+        return False
+    return any(r in resolved.parents for r in roots)
+
+
+def analyze_storage(target_str: str = "") -> dict[str, Any]:
+    target = Path(target_str).resolve() if target_str else HOME
+    if not target.is_dir() or not _is_safe_storage_path(target, allow_root=True):
+        target = HOME
+    folders: list[dict[str, Any]] = []
+    files: list[dict[str, Any]] = []
+    try:
+        for entry in target.iterdir():
+            if entry.is_symlink():
+                continue
+            low = entry.name.lower()
+            if "digitalzen" in low:
+                continue
+            try:
+                if entry.is_dir():
+                    sz = dir_size(entry)
+                    folders.append({"name": entry.name, "path": str(entry), "size_bytes": sz, "size_human": format_bytes(sz), "kind": "folder", "safe_delete": _is_safe_storage_path(entry)})
+                elif entry.is_file():
+                    st = entry.stat()
+                    files.append({"name": entry.name, "path": str(entry), "size_bytes": st.st_size, "size_human": format_bytes(st.st_size), "kind": "file", "safe_delete": _is_safe_storage_path(entry)})
+            except OSError:
+                continue
+    except OSError:
+        pass
+    folders.sort(key=lambda x: x["size_bytes"], reverse=True)
+    files.sort(key=lambda x: x["size_bytes"], reverse=True)
+    roots_out = [{"label": "Home" if r == HOME else r.name, "path": str(r)} for r in _allowed_storage_roots()]
+    parent = str(target.parent) if _is_safe_storage_path(target.parent, allow_root=True) and target.parent != target else ""
+    return {
+        "path": str(target),
+        "parent": parent,
+        "roots": roots_out,
+        "folders": folders[:25],
+        "files": files[:25],
+    }
+
+
+def _file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        while True:
+            chunk = fh.read(1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def scan_downloads_and_dupes() -> dict[str, Any]:
+    dl = HOME / "Downloads"
+    installer_exts = {".appimage", ".rpm", ".deb", ".exe", ".msi", ".zip", ".iso", ".xz", ".gz", ".tar", ".7z"}
+    installers: list[dict[str, Any]] = []
+    by_size: dict[int, list[Path]] = {}
+    if dl.is_dir():
+        for entry in dl.iterdir():
+            if not entry.is_file() or entry.is_symlink():
+                continue
+            low = entry.name.lower()
+            if "digitalzen" in low or "bonjohr" in low:
+                continue
+            try:
+                st = entry.stat()
+            except OSError:
+                continue
+            if entry.suffix.lower() in installer_exts or low.endswith((".tar.gz", ".tar.xz")):
+                installers.append({
+                    "name": entry.name,
+                    "path": str(entry),
+                    "size_bytes": st.st_size,
+                    "size_human": format_bytes(st.st_size),
+                    "mtime": int(st.st_mtime),
+                })
+            if st.st_size >= 1024:  # ignore tiny files
+                by_size.setdefault(st.st_size, []).append(entry)
+
+    duplicates: list[dict[str, Any]] = []
+    for sz, paths in by_size.items():
+        if len(paths) < 2:
+            continue
+        by_hash: dict[str, list[dict[str, Any]]] = {}
+        for p in paths:
+            try:
+                digest = _file_sha256(p)
+                st = p.stat()
+                by_hash.setdefault(digest, []).append({"name": p.name, "path": str(p), "mtime": int(st.st_mtime)})
+            except OSError:
+                continue
+        for digest, group in by_hash.items():
+            if len(group) >= 2:
+                group.sort(key=lambda x: x["mtime"])
+                duplicates.append({
+                    "hash": digest[:12],
+                    "size_bytes": sz,
+                    "size_human": format_bytes(sz),
+                    "reclaimable_bytes": sz * (len(group) - 1),
+                    "reclaimable_human": format_bytes(sz * (len(group) - 1)),
+                    "files": group,
+                })
+
+    installers.sort(key=lambda x: x["size_bytes"], reverse=True)
+    duplicates.sort(key=lambda x: x["reclaimable_bytes"], reverse=True)
+    return {
+        "downloads_dir": str(dl),
+        "installers": installers,
+        "duplicates": duplicates,
+        "installer_total_human": format_bytes(sum(i["size_bytes"] for i in installers)),
+        "duplicate_total_human": format_bytes(sum(d["reclaimable_bytes"] for d in duplicates)),
+    }
+
+
+def delete_storage_paths(paths: list[str], permanent: bool = False) -> tuple[int, int, list[str]]:
+    freed = 0
+    removed = 0
+    errors: list[str] = []
+    has_gio = shutil.which("gio") is not None
+    for raw in paths:
+        p = Path(str(raw))
+        if not p.exists() and not p.is_symlink():
+            continue
+        if not _is_safe_storage_path(p, allow_root=False):
+            errors.append(f"Skipped protected path: {p}")
+            continue
+        try:
+            sz = dir_size(p) if not p.is_symlink() else 0
+            if not permanent and has_gio:
+                rc, _, err = run_cmd(["gio", "trash", str(p)], timeout=15)
+                if rc != 0:
+                    errors.append(f"Could not trash {p.name}: {err}")
+                    continue
+            else:
+                if p.is_symlink() or p.is_file():
+                    p.unlink(missing_ok=True)
+                elif p.is_dir():
+                    shutil.rmtree(p)
+            freed += sz
+            removed += 1
+        except OSError as exc:
+            errors.append(f"Failed {p.name}: {exc}")
+    return removed, freed, errors
+
+
+def scan_orphan_leftovers() -> list[dict[str, Any]]:
+    var_app = HOME / ".var" / "app"
+    if not var_app.is_dir():
+        return []
+    installed_ids: set[str] = set()
+    rc, out, _ = run_cmd(["flatpak", "list", "--columns=application"], timeout=15)
+    if rc == 0 and out:
+        installed_ids = {line.strip().lower() for line in out.splitlines() if line.strip()}
+    if not installed_ids:
+        return []
+    orphans: list[dict[str, Any]] = []
+    for entry in sorted(var_app.iterdir()):
+        if not entry.is_dir() or entry.is_symlink():
+            continue
+        eid = entry.name
+        low = eid.lower()
+        if low in installed_ids or low == "com.google.chrome":
+            continue
+        if "digitalzen" in low or "bonjohr" in low:
+            continue
+        sz = dir_size(entry)
+        orphans.append({"id": eid, "path": str(entry), "size_bytes": sz, "size_human": format_bytes(sz)})
+    orphans.sort(key=lambda x: x["size_bytes"], reverse=True)
+    return orphans
+
+
+def execute_self_update_job(job_id: str) -> None:
+    append_job_log(job_id, "Pulling latest Bonjohr Optimizer updates from GitHub...")
+    rc = run_cmd_streaming(job_id, ["git", "-C", str(BASE_DIR), "pull", "--ff-only"], timeout=60)
+    if rc == 0:
+        append_job_log(job_id, "\nUpdate complete! Relaunching Bonjohr Optimizer...")
+        finish_job(job_id, "done", {"restarting": True})
+        def relaunch() -> None:
+            time.sleep(1.5)
+            _stop_tray_helper()
+            _close_app_windows()
+            time.sleep(0.5)
+            launcher = str((BASE_DIR / "launch.sh").resolve())
+            subprocess.Popen([launcher], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        threading.Thread(target=relaunch, daemon=True).start()
+    else:
+        append_job_log(job_id, "\nUpdate failed — check Activity Log.")
+        finish_job(job_id, "error", {"exit_code": rc})
 
 
 def find_app_window_id() -> str | None:
@@ -2533,6 +2923,13 @@ class BonjohrHandler(BaseHTTPRequestHandler):
             self.send_json(_app_settings.get())
         elif path == "/api/app/update-check":
             self.send_json(_app_settings.check_program_update())
+        elif path == "/api/network/dns-status":
+            self.send_json(get_dns_status())
+        elif path == "/api/storage/downloads-scan":
+            self.send_json(scan_downloads_and_dupes())
+        elif path == "/api/cleanup/orphans":
+            items = scan_orphan_leftovers()
+            self.send_json({"items": items, "total_human": format_bytes(sum(i["size_bytes"] for i in items))})
         elif path == "/api/health":
             self.send_json(get_health())
         elif path == "/api/cleanup/scan":
@@ -2798,9 +3195,96 @@ class BonjohrHandler(BaseHTTPRequestHandler):
             self.send_json({"ok": True, "file": filename, "self_enabled": is_self_autostart_enabled()})
 
         elif path == "/api/shutdown":
+            _stop_tray_helper()
             _discord_rpc.close()
             self.send_json({"ok": True})
             threading.Thread(target=self.server.shutdown, daemon=True).start()
+
+        elif path == "/api/window/close":
+            s = _app_settings.get()
+            if s.get("close_to_tray") and _start_tray_helper():
+                threading.Thread(target=_close_app_windows, daemon=True).start()
+                self.send_json({"ok": True, "mode": "tray"})
+            else:
+                _stop_tray_helper()
+                _discord_rpc.close()
+                self.send_json({"ok": True, "mode": "quit"})
+                threading.Thread(target=self.server.shutdown, daemon=True).start()
+
+        elif path == "/api/gamemode/run":
+            power_profile = bool(body.get("power_profile", True))
+            trim_ram = bool(body.get("trim_ram", True))
+            flush_dns = bool(body.get("flush_dns", True))
+            raw_pids = body.get("close_pids", [])
+            close_pids = []
+            if isinstance(raw_pids, list):
+                for x in raw_pids:
+                    try:
+                        close_pids.append(int(x))
+                    except (TypeError, ValueError):
+                        pass
+            job_id = create_job("Game Mode Boost", "gaming profile + RAM trim + flush DNS")
+            threading.Thread(target=execute_gamemode_job, args=(job_id, power_profile, trim_ram, flush_dns, close_pids), daemon=True).start()
+            self.send_json({"job_id": job_id})
+
+        elif path == "/api/network/dns":
+            preset = str(body.get("preset", ""))
+            if preset not in ("cloudflare", "google", "auto"):
+                self.send_json({"error": "Invalid DNS preset."}, status=400)
+                return
+            job_id = create_job(f"Switch DNS ({preset.capitalize()})", f"nmcli con mod ipv4.dns ({preset})")
+            threading.Thread(target=execute_dns_switch_job, args=(job_id, preset), daemon=True).start()
+            self.send_json({"job_id": job_id})
+
+        elif path == "/api/network/optimize":
+            job_id = create_job("Optimize Internet", "resolvectl flush-caches + DNS latency check")
+            threading.Thread(target=execute_optimize_internet_job, args=(job_id,), daemon=True).start()
+            self.send_json({"job_id": job_id})
+
+        elif path == "/api/storage/analyze":
+            self.send_json(analyze_storage(str(body.get("path", ""))))
+
+        elif path == "/api/storage/open":
+            target = Path(str(body.get("path", "")))
+            if not _is_safe_storage_path(target, allow_root=True):
+                self.send_json({"error": "Unsafe path."}, status=403)
+                return
+            folder = target if target.is_dir() else target.parent
+            subprocess.Popen(["xdg-open", str(folder)], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.send_json({"ok": True})
+
+        elif path == "/api/storage/delete":
+            paths = body.get("paths", [])
+            permanent = bool(body.get("permanent", False))
+            if not isinstance(paths, list) or not paths:
+                self.send_json({"error": "No paths selected."}, status=400)
+                return
+            removed, freed, errors = delete_storage_paths([str(p) for p in paths], permanent=permanent)
+            self.send_json({"ok": len(errors) == 0, "removed": removed, "freed_human": format_bytes(freed), "errors": errors})
+
+        elif path == "/api/cleanup/orphans-delete":
+            paths = body.get("paths", [])
+            if not isinstance(paths, list) or not paths:
+                self.send_json({"error": "No orphan folders selected."}, status=400)
+                return
+            allowed = {i["path"]: i for i in scan_orphan_leftovers()}
+            removed = 0
+            freed = 0
+            for raw in paths:
+                match = allowed.get(str(raw))
+                if not match:
+                    continue
+                p = Path(match["path"])
+                if p.is_dir() and _is_safe_storage_path(p):
+                    shutil.rmtree(p, ignore_errors=True)
+                    removed += 1
+                    freed += match["size_bytes"]
+            self.send_json({"ok": True, "removed": removed, "freed_human": format_bytes(freed)})
+
+        elif path == "/api/app/self-update":
+            job_id = create_job("Update Bonjohr Optimizer", "git pull --ff-only")
+            threading.Thread(target=execute_self_update_job, args=(job_id,), daemon=True).start()
+            self.send_json({"job_id": job_id})
         else:
             self.send_json({"error": "Not found"}, status=404)
 
@@ -2818,6 +3302,7 @@ def main() -> None:
 
     server = ThreadingHTTPServer(("127.0.0.1", args.port), BonjohrHandler)
     port = server.server_address[1]
+    _server_port_ref[0] = port
     print(f"READY {port} {AUTH_TOKEN}", flush=True)
     try:
         server.serve_forever()
