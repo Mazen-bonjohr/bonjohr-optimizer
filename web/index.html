@@ -270,18 +270,17 @@
             <table class="tm-table">
               <thead>
                 <tr>
-                  <th class="sortable" data-tm-sort="pid" id="tmColFirst">Procs</th>
+                  <th class="sortable" data-tm-sort="pid" id="tmColFirst" style="display:none">PID</th>
                   <th class="sortable" data-tm-sort="name" id="tmColName">App</th>
                   <th class="sortable active-sort desc" data-tm-sort="cpu_pct">CPU %</th>
                   <th class="sortable" data-tm-sort="gpu_pct">GPU %</th>
                   <th class="sortable" data-tm-sort="rss_mb">RAM</th>
                   <th class="sortable" data-tm-sort="vram_mb">VRAM</th>
-                  <th>GPU Type</th>
                   <th></th>
                 </tr>
               </thead>
               <tbody id="tmBody">
-                <tr><td colspan="8" class="muted">Loading processes…</td></tr>
+                <tr><td colspan="7" class="muted">Loading apps…</td></tr>
               </tbody>
             </table>
           </div>

@@ -648,8 +648,9 @@ function renderTaskManager() {
   const colFirst = document.getElementById("tmColFirst");
   const colName = document.getElementById("tmColName");
   if (colFirst) {
-    colFirst.textContent = isGrouped ? "Procs" : "PID";
-    colFirst.dataset.tmSort = isGrouped ? "proc_count" : "pid";
+    colFirst.style.display = isGrouped ? "none" : "";
+    colFirst.textContent = "PID";
+    colFirst.dataset.tmSort = "pid";
   }
   if (colName) colName.textContent = isGrouped ? "App" : "Process";
 
@@ -678,28 +679,27 @@ function renderTaskManager() {
   });
 
   const body = document.getElementById("tmBody");
+  const colCount = isGrouped ? 6 : 7;
   if (!rows.length) {
-    body.innerHTML = `<tr><td colspan="8" class="muted">${isGrouped ? "No matching apps found." : "No matching processes found."}</td></tr>`;
+    body.innerHTML = `<tr><td colspan="${colCount}" class="muted">${isGrouped ? "No matching apps found." : "No matching processes found."}</td></tr>`;
     return;
   }
   body.innerHTML = rows
     .map((p) => {
       const cpuW = Math.min(100, Number(p.cpu_pct || 0));
       const gpuW = Math.min(100, Number(p.gpu_pct || 0));
-      const typeLabel = p.gpu_type ? (p.gpu_type === "C+G" ? "Compute + Graphics" : p.gpu_type === "G" ? "Graphics" : p.gpu_type === "C" ? "Compute" : p.gpu_type) : "—";
       const pidsAttr = Array.isArray(p.pids) ? p.pids.join(",") : String(p.pid);
       const actionCell = p.can_stop
         ? `<button class="btn-danger btn-xs" data-kill-pids="${escapeHtml(pidsAttr)}" data-kill-pid="${p.pid}" data-kill-name="${escapeHtml(p.name)}" data-kill-grouped="${isGrouped ? "1" : "0"}">Force Stop</button>`
         : `<span class="muted" style="font-size:11px">—</span>`;
-      const firstCell = isGrouped ? `${p.proc_count || 1}` : `${p.pid}`;
+      const pidCell = isGrouped ? "" : `<td class="mono">${p.pid}</td>`;
       return `<tr>
-        <td class="mono">${firstCell}</td>
+        ${pidCell}
         <td><strong>${escapeHtml(p.name)}</strong></td>
         <td class="mono"><span class="cell-meter"><span class="cell-bar cpu"><i style="width:${cpuW.toFixed(0)}%"></i></span>${Number(p.cpu_pct || 0).toFixed(1)}%</span></td>
         <td class="mono">${p.gpu_pct > 0 ? `<span class="cell-meter"><span class="cell-bar gpu"><i style="width:${gpuW.toFixed(0)}%"></i></span>${p.gpu_pct}%</span>` : "—"}</td>
         <td class="mono">${Number(p.rss_mb || 0).toFixed(1)} MB</td>
         <td class="mono">${p.vram_mb > 0 ? `<span class="gpu-tag">${p.vram_mb} MB</span>` : "—"}</td>
-        <td class="muted" style="font-size:11.5px">${escapeHtml(typeLabel)}</td>
         <td style="text-align:right">${actionCell}</td>
       </tr>`;
     })
