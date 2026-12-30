@@ -956,6 +956,121 @@ def execute_cleanup_job(job_id: str, targets: list[str]) -> None:
     finish_job(job_id, "error" if errors else "done", {"freed_bytes": total_freed, "freed_human": format_bytes(total_freed)})
 
 
+_WIN_SAFE_DIR_DENYLIST = {
+    "microsoft", "windows", "packages", "programs", "common files",
+    "internet explorer", "windowsapps", "temp", "cache", "mozilla",
+    "google", "steam", "nvidia", "nvidia corporation", "amd", "intel",
+    "bonjohr-optimizer", "bonjohroptimizer", "digitalzen", "startup",
+    "start menu", "desktop", "documents", "downloads", "appdata",
+}
+
+
+def _is_excluded_app(name: str, app_id: str) -> bool:
+    return "digitalzen" in f"{name} {app_id}".lower()
+
+
+def _win_app_tokens(name: str, app_id: str) -> set[str]:
+    tokens: set[str] = set()
+    for raw in (name, app_id.split(".")[-1] if "." in app_id else app_id):
+        s = (raw or "").strip().lower()
+        for cand in (s, re.sub(r"[^a-z0-9]+", "", s), re.sub(r"[^a-z0-9]+", "-", s).strip("-")):
+            if len(cand) >= 4 and cand not in _WIN_SAFE_DIR_DENYLIST:
+                tokens.add(cand)
+    return tokens
+
+
+def scan_app_leftovers(manager: str, app_id: str, app_name: str = "") -> list[dict[str, Any]]:
+    if _is_excluded_app(app_name, app_id):
+        return []
+    tokens = _win_app_tokens(app_name, app_id)
+    found: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def add_path(kind: str, p: Path) -> None:
+        try:
+            key = str(p.resolve()).lower()
+        except OSError:
+            return
+        if key in seen or "digitalzen" in key or "bonjohr" in key:
+            return
+        if p.name.lower() in _WIN_SAFE_DIR_DENYLIST:
+            return
+        seen.add(key)
+        sz = dir_size(p) if not p.is_symlink() else 0
+        found.append({"kind": kind, "path": str(p), "size_bytes": sz, "size_human": format_bytes(sz), "default": True})
+
+    roots = [
+        ("data", APPDATA),
+        ("data", LOCALAPPDATA),
+        ("install", LOCALAPPDATA / "Programs"),
+        ("data", Path(os.environ.get("ProgramData", r"C:\ProgramData"))),
+        ("install", Path(os.environ.get("ProgramFiles", r"C:\Program Files"))),
+        ("install", Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"))),
+    ]
+    for kind, root in roots:
+        if not root.is_dir():
+            continue
+        try:
+            for entry in root.iterdir():
+                en = entry.name.lower()
+                en_clean = re.sub(r"[^a-z0-9]+", "", en)
+                if en in _WIN_SAFE_DIR_DENYLIST:
+                    continue
+                if en in tokens or en_clean in tokens:
+                    add_path(kind, entry)
+        except OSError:
+            continue
+
+    # Shortcuts
+    for root in (
+        HOME / "Desktop",
+        APPDATA / "Microsoft/Windows/Start Menu/Programs",
+    ):
+        if not root.is_dir():
+            continue
+        try:
+            for lnk in root.rglob("*.lnk"):
+                stem = lnk.stem.lower()
+                stem_clean = re.sub(r"[^a-z0-9]+", "", stem)
+                if stem in tokens or stem_clean in tokens:
+                    add_path("shortcut", lnk)
+        except OSError:
+            continue
+
+    # HKCU\Software\<App> registry keys
+    if winreg is not None:
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Software", 0, winreg.KEY_READ) as sk:
+                idx = 0
+                while True:
+                    try:
+                        sub = winreg.EnumKey(sk, idx)
+                        idx += 1
+                    except OSError:
+                        break
+                    sl = sub.lower()
+                    if sl in _WIN_SAFE_DIR_DENYLIST or "digitalzen" in sl or "bonjohr" in sl:
+                        continue
+                    if sl in tokens or re.sub(r"[^a-z0-9]+", "", sl) in tokens:
+                        found.append({"kind": "registry", "path": f"HKCU\\Software\\{sub}", "size_bytes": 0, "size_human": "Registry key", "default": True})
+        except OSError:
+            pass
+
+    found.sort(key=lambda x: (-x["size_bytes"], x["kind"], x["path"]))
+    return found
+
+
+def _delete_reg_tree(root_key, sub_path: str) -> None:
+    with winreg.OpenKey(root_key, sub_path, 0, winreg.KEY_ALL_ACCESS) as k:
+        while True:
+            try:
+                child = winreg.EnumKey(k, 0)
+            except OSError:
+                break
+            _delete_reg_tree(root_key, f"{sub_path}\\{child}")
+    winreg.DeleteKey(root_key, sub_path)
+
+
 def list_installed_apps() -> dict[str, Any]:
     wingets: list[dict[str, Any]] = []
     if shutil.which("winget"):
@@ -965,7 +1080,7 @@ def list_installed_apps() -> dict[str, Any]:
                 if "---" in line or not line.strip() or line.startswith("Name "):
                     continue
                 cols = re.split(r"\s{2,}", line.strip())
-                if len(cols) >= 2:
+                if len(cols) >= 2 and not _is_excluded_app(cols[0], cols[1]):
                     wingets.append({
                         "manager": "flatpak",
                         "name": cols[0],
@@ -980,18 +1095,54 @@ def list_installed_apps() -> dict[str, Any]:
         if rc2 == 0 and out2:
             for line in out2.splitlines():
                 parts = line.strip().split()
-                if len(parts) == 2 and parts[0].lower() not in ("chocolatey", "packages"):
+                if len(parts) == 2 and parts[0].lower() not in ("chocolatey", "packages") and not _is_excluded_app(parts[0], parts[0]):
                     chocos.append({"manager": "brew", "name": parts[0], "id": parts[0], "version": parts[1], "origin": "chocolatey", "scope": "system"})
     return {"flatpak": wingets, "brew": chocos}
 
 
-def execute_app_remove_job(job_id: str, manager: str, app_id: str) -> None:
+def execute_app_remove_job(
+    job_id: str,
+    manager: str,
+    app_id: str,
+    app_name: str = "",
+    deep: bool = False,
+    leftover_paths: list[str] | None = None,
+) -> None:
     if manager == "flatpak":
         args = ["winget", "uninstall", "--id", app_id, "--silent", "--accept-source-agreements"]
     else:
         args = ["choco", "uninstall", app_id, "-y"]
     rc = run_cmd_streaming(job_id, args, timeout=180)
-    finish_job(job_id, "done" if rc == 0 else "error", {"removed": app_id, "exit_code": rc})
+    freed_total = 0
+    removed = 0
+    if deep and leftover_paths:
+        append_job_log(job_id, "\n--- Deep Leftover Cleanup (Revo Mode) ---")
+        allowed = {i["path"]: i for i in scan_app_leftovers(manager, app_id, app_name)}
+        for raw_p in leftover_paths:
+            match = allowed.get(raw_p)
+            if not match:
+                continue
+            try:
+                if match["kind"] == "registry" and winreg is not None and match["path"].startswith("HKCU\\"):
+                    sub = match["path"][5:]
+                    _delete_reg_tree(winreg.HKEY_CURRENT_USER, sub)
+                    removed += 1
+                    append_job_log(job_id, f"Removed [registry] {match['path']}")
+                else:
+                    p = Path(match["path"])
+                    if p.is_file() or p.is_symlink():
+                        p.unlink(missing_ok=True)
+                    elif p.is_dir():
+                        shutil.rmtree(p, ignore_errors=False)
+                    freed_total += match["size_bytes"]
+                    removed += 1
+                    append_job_log(job_id, f"Removed [{match['kind']}] {p} ({format_bytes(match['size_bytes'])})")
+            except Exception as exc:
+                append_job_log(job_id, f"Skipped {match['path']}: {exc}")
+    if rc == 0:
+        extra = f" Deep-cleaned {removed} leftover item(s) ({format_bytes(freed_total)})." if deep else ""
+        append_job_log(job_id, f"\nRemoved {app_id} successfully.{extra}")
+    finish_job(job_id, "done" if rc == 0 else "error", {"removed": app_id, "leftovers_removed": removed, "exit_code": rc})
 
 
 def check_updates() -> dict[str, Any]:
@@ -1725,14 +1876,30 @@ class BonjohrWinHandler(BaseHTTPRequestHandler):
             job_id = create_job("Temp & Cache Cleanup", f"clean {', '.join(clean)}")
             threading.Thread(target=execute_cleanup_job, args=(job_id, clean), daemon=True).start()
             self.send_json({"job_id": job_id})
+        elif path == "/api/apps/leftovers":
+            mgr = str(body.get("manager", ""))
+            app_id = str(body.get("id", ""))
+            app_name = str(body.get("name", ""))
+            if mgr not in ("flatpak", "brew") or not app_id or _is_excluded_app(app_name, app_id):
+                self.send_json({"error": "Invalid package identifier."}, status=400)
+                return
+            items = scan_app_leftovers(mgr, app_id, app_name)
+            total = sum(i["size_bytes"] for i in items)
+            self.send_json({"items": items, "total_bytes": total, "total_human": format_bytes(total)})
         elif path == "/api/apps/remove":
             mgr = body.get("manager", "")
             app_id = str(body.get("id", ""))
-            if mgr not in ("flatpak", "brew") or not re.fullmatch(r"[A-Za-z0-9._+\-@/: ]+", app_id):
+            app_name = str(body.get("name", app_id))
+            deep = bool(body.get("deep", False))
+            leftover_paths = body.get("leftover_paths", [])
+            if not isinstance(leftover_paths, list):
+                leftover_paths = []
+            if mgr not in ("flatpak", "brew") or not re.fullmatch(r"[A-Za-z0-9._+\-@/: ]+", app_id) or _is_excluded_app(app_name, app_id):
                 self.send_json({"error": "Invalid package identifier."}, status=400)
                 return
-            job_id = create_job(f"Uninstall {app_id}", f"{'winget uninstall' if mgr == 'flatpak' else 'choco uninstall'} {app_id}")
-            threading.Thread(target=execute_app_remove_job, args=(job_id, mgr, app_id), daemon=True).start()
+            cmd_preview = f"{'winget uninstall' if mgr == 'flatpak' else 'choco uninstall'} {app_id}" + (" + clean leftovers" if deep else "")
+            job_id = create_job(f"{'Deep ' if deep else ''}Uninstall {app_name}", cmd_preview)
+            threading.Thread(target=execute_app_remove_job, args=(job_id, mgr, app_id, app_name, deep, [str(x) for x in leftover_paths]), daemon=True).start()
             self.send_json({"job_id": job_id})
         elif path == "/api/updates/run":
             target = body.get("target", "")

@@ -736,6 +736,44 @@
     </div>
   </div>
 
+  <!-- DEEP UNINSTALL (REVO MODE) MODAL -->
+  <div class="modal-backdrop hidden" id="deepRemoveModal">
+    <div class="modal modal-wide">
+      <div class="card-head compact">
+        <h3 id="drTitle">Deep Uninstall</h3>
+        <button class="btn-ghost-sm" id="drClose">Close</button>
+      </div>
+      <p id="drDesc">Uninstall this app and clean leftover files from its root.</p>
+      <pre class="cmd-preview" id="drCmd"></pre>
+      <div class="setting-row toggle-row" style="margin-bottom:10px">
+        <div>
+          <strong>Deep Clean Leftovers (Revo Mode)</strong>
+          <span>Also delete selected app data, config, cache, shortcuts &amp; registry leftovers.</span>
+        </div>
+        <label class="switch" aria-label="Toggle Deep Clean Leftovers">
+          <input type="checkbox" id="drDeepToggle" checked />
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div id="drLeftoversSection">
+        <div class="dr-head">
+          <span class="chip" id="drTotalChip">Scanning leftovers…</span>
+          <div class="btn-row">
+            <button class="btn-ghost-sm" id="drSelectAll">Select All</button>
+            <button class="btn-ghost-sm" id="drSelectNone">None</button>
+          </div>
+        </div>
+        <div class="picker-list dr-list" id="drList">
+          <div class="muted">Scanning for leftover files, configs &amp; caches…</div>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn-secondary" id="drCancel">Cancel</button>
+        <button class="btn-danger" id="drConfirm" style="padding:9px 15px;font-size:13px">Uninstall &amp; Clean All</button>
+      </div>
+    </div>
+  </div>
+
   <!-- ADD STARTUP APP MODAL -->
   <div class="modal-backdrop hidden" id="addStartupModal">
     <div class="modal modal-wide">

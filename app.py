@@ -1288,6 +1288,130 @@ def execute_cleanup_job(job_id: str, targets: list[str]) -> None:
     finish_job(job_id, "error" if errors else "done", {"freed_bytes": total_freed, "freed_human": format_bytes(total_freed)})
 
 
+_EXCLUDED_APP_KEYWORDS = ("digitalzen", "bonjohr-optimizer", "bonjohr")
+
+_SAFE_DIR_DENYLIST = {
+    "config", ".config", "local", ".local", "share", "cache", ".cache", ".var", "home",
+    "desktop", "documents", "downloads", "pictures", "videos", "music",
+    "templates", "public", "mozilla", ".mozilla", "google", "chromium", "steam",
+    "flatpak", "homebrew", "linuxbrew", "autostart", "applications", "systemd",
+    "dbus", "fontconfig", "thumbnails", "trash", "pulse", "pipewire", "kde",
+    "plasma", "gtk-3.0", "gtk-4.0", "qt5ct", "qt6ct", "digitalzen", "bonjohr-optimizer",
+}
+
+
+def _is_excluded_app(name: str, app_id: str) -> bool:
+    low = f"{name} {app_id}".lower()
+    return "digitalzen" in low
+
+
+def _app_match_tokens(name: str, app_id: str) -> tuple[set[str], set[str]]:
+    """Return (exact_ids, slug_tokens) for safe leftover discovery."""
+    exact_ids: set[str] = set()
+    slugs: set[str] = set()
+    cid = (app_id or "").strip()
+    cname = (name or "").strip()
+    if cid:
+        exact_ids.add(cid.lower())
+        parts = [p for p in cid.split(".") if p]
+        if len(parts) >= 2:
+            tail = parts[-1].lower()
+            if len(tail) >= 3 and tail not in _SAFE_DIR_DENYLIST:
+                slugs.add(tail)
+        elif len(cid) >= 3 and cid.lower() not in _SAFE_DIR_DENYLIST:
+            slugs.add(cid.lower())
+    if cname:
+        low_name = cname.lower()
+        for cand in (
+            low_name,
+            re.sub(r"[^a-z0-9]+", "-", low_name).strip("-"),
+            re.sub(r"[^a-z0-9]+", "", low_name),
+        ):
+            if len(cand) >= 4 and cand not in _SAFE_DIR_DENYLIST:
+                slugs.add(cand)
+    return exact_ids, slugs
+
+
+def _path_is_safe_leftover(p: Path) -> bool:
+    try:
+        resolved = p.resolve()
+    except OSError:
+        return False
+    if resolved == HOME or HOME not in resolved.parents:
+        return False
+    low = str(resolved).lower()
+    if any(k in low for k in _EXCLUDED_APP_KEYWORDS):
+        return False
+    if p.name.lower() in _SAFE_DIR_DENYLIST:
+        return False
+    return True
+
+
+def scan_app_leftovers(manager: str, app_id: str, app_name: str = "") -> list[dict[str, Any]]:
+    if _is_excluded_app(app_name, app_id):
+        return []
+    exact_ids, slugs = _app_match_tokens(app_name, app_id)
+    found: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def add_item(kind: str, p: Path, default: bool = True) -> None:
+        if not p.exists() and not p.is_symlink():
+            return
+        if not _path_is_safe_leftover(p):
+            return
+        key = str(p.resolve())
+        if key in seen:
+            return
+        seen.add(key)
+        sz = dir_size(p) if not p.is_symlink() else 0
+        found.append(
+            {
+                "kind": kind,
+                "path": str(p),
+                "size_bytes": sz,
+                "size_human": format_bytes(sz),
+                "default": default,
+            }
+        )
+
+    # 1. Exact Flatpak sandbox data (~/.var/app/<app_id>)
+    if manager == "flatpak" and app_id:
+        fp_data = HOME / ".var" / "app" / app_id
+        if fp_data.exists():
+            add_item("data", fp_data, True)
+
+    # 2. Exact / slug matches inside user config, data, and cache dirs
+    roots = [
+        ("config", HOME / ".config"),
+        ("data", HOME / ".local" / "share"),
+        ("cache", HOME / ".cache"),
+    ]
+    for kind, root in roots:
+        if not root.is_dir():
+            continue
+        for entry in root.iterdir():
+            ename = entry.name.lower()
+            if ename in _SAFE_DIR_DENYLIST or ename in ("applications", "autostart", "icons", "themes"):
+                continue
+            if ename in exact_ids or ename in slugs:
+                add_item(kind, entry, True)
+
+    # 3. Matching autostart and user desktop shortcuts
+    for kind, root in (
+        ("autostart", HOME / ".config" / "autostart"),
+        ("shortcut", HOME / ".local" / "share" / "applications"),
+    ):
+        if not root.is_dir():
+            continue
+        for fp in root.glob("*.desktop"):
+            stem = fp.stem.lower()
+            if stem in exact_ids or any(stem == s or stem.startswith(f"{s}.") for s in slugs):
+                add_item(kind, fp, True)
+
+    found.sort(key=lambda x: (-x["size_bytes"], x["kind"], x["path"]))
+    return found
+
+
 def list_installed_apps() -> dict[str, Any]:
     flatpaks = []
     rc, out, _ = run_cmd(
@@ -1298,11 +1422,15 @@ def list_installed_apps() -> dict[str, Any]:
         for line in out.splitlines():
             cols = line.split("\t")
             if len(cols) >= 2:
+                name = cols[0].strip()
+                aid = cols[1].strip()
+                if _is_excluded_app(name, aid):
+                    continue
                 flatpaks.append(
                     {
                         "manager": "flatpak",
-                        "name": cols[0].strip(),
-                        "id": cols[1].strip(),
+                        "name": name,
+                        "id": aid,
                         "version": cols[2].strip() if len(cols) > 2 else "",
                         "origin": cols[3].strip() if len(cols) > 3 else "",
                         "scope": cols[4].strip() if len(cols) > 4 else "system",
@@ -1315,7 +1443,7 @@ def list_installed_apps() -> dict[str, Any]:
     if rc2 == 0 and out2:
         for line in out2.splitlines():
             parts = line.split()
-            if parts:
+            if parts and not _is_excluded_app(parts[0], parts[0]):
                 brews.append(
                     {
                         "manager": "brew",
@@ -1331,9 +1459,19 @@ def list_installed_apps() -> dict[str, Any]:
     return {"flatpak": flatpaks, "brew": brews}
 
 
-def execute_app_remove_job(job_id: str, manager: str, app_id: str, scope: str) -> None:
+def execute_app_remove_job(
+    job_id: str,
+    manager: str,
+    app_id: str,
+    app_name: str,
+    scope: str,
+    deep: bool = False,
+    leftover_paths: list[str] | None = None,
+) -> None:
     if manager == "flatpak":
         args = ["flatpak", "uninstall", "-y", "--noninteractive"]
+        if deep:
+            args.append("--delete-data")
         if scope == "user":
             args.append("--user")
         args.append(app_id)
@@ -1341,9 +1479,38 @@ def execute_app_remove_job(job_id: str, manager: str, app_id: str, scope: str) -
         args = ["brew", "uninstall", app_id]
 
     rc = run_cmd_streaming(job_id, args, timeout=180)
+    freed_total = 0
+    removed_leftovers = 0
+
+    if deep and leftover_paths:
+        append_job_log(job_id, "\n--- Deep Leftover Cleanup (Revo Mode) ---")
+        allowed = {item["path"]: item for item in scan_app_leftovers(manager, app_id, app_name)}
+        for raw_p in leftover_paths:
+            match = allowed.get(raw_p)
+            if not match:
+                continue
+            p = Path(match["path"])
+            if not p.exists() and not p.is_symlink():
+                continue
+            if not _path_is_safe_leftover(p):
+                append_job_log(job_id, f"Skipped unsafe path: {p}")
+                continue
+            try:
+                sz = match["size_bytes"]
+                if p.is_symlink() or p.is_file():
+                    p.unlink(missing_ok=True)
+                elif p.is_dir():
+                    shutil.rmtree(p, ignore_errors=False)
+                freed_total += sz
+                removed_leftovers += 1
+                append_job_log(job_id, f"Removed [{match['kind']}] {p} ({format_bytes(sz)})")
+            except OSError as exc:
+                append_job_log(job_id, f"Could not remove {p}: {exc}")
+
     if rc == 0:
-        append_job_log(job_id, f"\nRemoved {app_id} successfully.")
-        finish_job(job_id, "done", {"removed": app_id})
+        extra = f" Deep-cleaned {removed_leftovers} leftover item(s) ({format_bytes(freed_total)})." if deep else ""
+        append_job_log(job_id, f"\nRemoved {app_id} successfully.{extra}")
+        finish_job(job_id, "done", {"removed": app_id, "leftovers_removed": removed_leftovers, "freed_human": format_bytes(freed_total)})
     else:
         append_job_log(job_id, f"\nRemoval failed (exit code {rc}).")
         finish_job(job_id, "error", {"exit_code": rc})
@@ -2425,9 +2592,24 @@ class BonjohrHandler(BaseHTTPRequestHandler):
             threading.Thread(target=execute_cleanup_job, args=(job_id, clean_targets), daemon=True).start()
             self.send_json({"job_id": job_id})
 
+        elif path == "/api/apps/leftovers":
+            manager = str(body.get("manager", ""))
+            app_id = str(body.get("id", ""))
+            app_name = str(body.get("name", ""))
+            if manager not in ("flatpak", "brew") or not app_id or _is_excluded_app(app_name, app_id):
+                self.send_json({"error": "Invalid package identifier."}, status=400)
+                return
+            items = scan_app_leftovers(manager, app_id, app_name)
+            total = sum(i["size_bytes"] for i in items)
+            self.send_json({"items": items, "total_bytes": total, "total_human": format_bytes(total)})
+
         elif path == "/api/apps/remove":
             manager = body.get("manager", "")
             app_id = body.get("id", "")
+            deep = bool(body.get("deep", False))
+            leftover_paths = body.get("leftover_paths", [])
+            if not isinstance(leftover_paths, list):
+                leftover_paths = []
             if manager not in ("flatpak", "brew") or not isinstance(app_id, str) or not re.fullmatch(r"[A-Za-z0-9._+\-@/:]+", app_id):
                 self.send_json({"error": "Invalid package identifier."}, status=400)
                 return
@@ -2436,11 +2618,15 @@ class BonjohrHandler(BaseHTTPRequestHandler):
             if not match:
                 self.send_json({"error": "Package is not in the installed list."}, status=404)
                 return
-            preview = f"flatpak uninstall -y {app_id}" if manager == "flatpak" else f"brew uninstall {app_id}"
-            job_id = create_job(f"Remove {match['name']}", preview)
+            preview = (
+                f"flatpak uninstall -y {'--delete-data ' if deep else ''}{app_id}"
+                if manager == "flatpak"
+                else f"brew uninstall {app_id}" + (" + clean leftovers" if deep else "")
+            )
+            job_id = create_job(f"{'Deep ' if deep else ''}Remove {match['name']}", preview)
             threading.Thread(
                 target=execute_app_remove_job,
-                args=(job_id, manager, app_id, match.get("scope", "system")),
+                args=(job_id, manager, app_id, match["name"], match.get("scope", "system"), deep, [str(x) for x in leftover_paths]),
                 daemon=True,
             ).start()
             self.send_json({"job_id": job_id})

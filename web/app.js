@@ -808,23 +808,106 @@ document.querySelectorAll(".tab").forEach((tab) =>
   })
 );
 
-document.getElementById("appsBody").addEventListener("click", (e) => {
+let drState = null;
+
+function syncDrConfirmLabel() {
+  const deep = document.getElementById("drDeepToggle").checked;
+  const section = document.getElementById("drLeftoversSection");
+  const btn = document.getElementById("drConfirm");
+  const checked = [...document.querySelectorAll("#drList input[type=checkbox]:checked")].length;
+  if (section) section.classList.toggle("hidden", !deep);
+  if (btn) btn.textContent = deep && checked > 0 ? `Uninstall & Clean (${checked})` : (deep ? "Deep Uninstall" : "Uninstall Only");
+  if (drState) {
+    const isWin = window.__platformMeta?.platform === "windows";
+    const base = isWin
+      ? (drState.manager === "flatpak" ? `winget uninstall --id ${drState.id}` : `choco uninstall ${drState.id} -y`)
+      : (drState.manager === "flatpak" ? `flatpak uninstall -y ${deep ? "--delete-data " : ""}${drState.id}` : `brew uninstall ${drState.id}`);
+    document.getElementById("drCmd").textContent = deep && checked > 0 ? `${base}\n+ remove ${checked} leftover item(s)` : base;
+  }
+}
+
+function closeDeepRemove() {
+  document.getElementById("deepRemoveModal").classList.add("hidden");
+  drState = null;
+}
+
+document.getElementById("drClose").addEventListener("click", closeDeepRemove);
+document.getElementById("drCancel").addEventListener("click", closeDeepRemove);
+document.getElementById("deepRemoveModal").addEventListener("click", (e) => {
+  if (e.target.id === "deepRemoveModal") closeDeepRemove();
+});
+document.getElementById("drDeepToggle").addEventListener("change", syncDrConfirmLabel);
+document.getElementById("drSelectAll").addEventListener("click", () => {
+  document.querySelectorAll("#drList input[type=checkbox]").forEach((c) => { c.checked = true; });
+  syncDrConfirmLabel();
+});
+document.getElementById("drSelectNone").addEventListener("click", () => {
+  document.querySelectorAll("#drList input[type=checkbox]").forEach((c) => { c.checked = false; });
+  syncDrConfirmLabel();
+});
+document.getElementById("drList").addEventListener("change", syncDrConfirmLabel);
+document.getElementById("drConfirm").addEventListener("click", async () => {
+  if (!drState) return;
+  const { manager, id, name } = drState;
+  const deep = document.getElementById("drDeepToggle").checked;
+  const leftover_paths = deep
+    ? [...document.querySelectorAll("#drList input[type=checkbox]:checked")].map((c) => c.dataset.lp)
+    : [];
+  closeDeepRemove();
+  try {
+    const res = await api("/api/apps/remove", {
+      method: "POST",
+      body: JSON.stringify({ manager, id, name, deep, leftover_paths }),
+    });
+    pollJob(res.job_id, () => loadApps());
+  } catch (err) {
+    toast(err.message, "err");
+  }
+});
+
+document.getElementById("appsBody").addEventListener("click", async (e) => {
   const btn = e.target.closest("[data-rm-id]");
   if (!btn) return;
   const { rmMgr, rmId, rmName } = btn.dataset;
-  const cmd = window.__platformMeta?.platform === "windows"
-    ? (rmMgr === "flatpak" ? `winget uninstall --id ${rmId}` : `choco uninstall ${rmId} -y`)
-    : (rmMgr === "flatpak" ? `flatpak uninstall -y ${rmId}` : `brew uninstall ${rmId}`);
-  openConfirm({
-    title: `Remove ${rmName}?`,
-    desc: `This will uninstall ${rmId} using ${rmMgr}.`,
-    cmd,
-    confirmLabel: "Uninstall",
-    onConfirm: async () => {
-      const res = await api("/api/apps/remove", { method: "POST", body: JSON.stringify({ manager: rmMgr, id: rmId }) });
-      pollJob(res.job_id, () => loadApps());
-    },
-  });
+  drState = { manager: rmMgr, id: rmId, name: rmName, items: [] };
+  document.getElementById("drTitle").textContent = `Deep Uninstall ${rmName}`;
+  document.getElementById("drDesc").textContent = `Remove ${rmId} and scan leftover configs, caches, data & shortcuts.`;
+  document.getElementById("drDeepToggle").checked = true;
+  document.getElementById("drTotalChip").textContent = "Scanning leftovers…";
+  document.getElementById("drList").innerHTML = `<div class="muted">Scanning for leftover files, configs &amp; caches…</div>`;
+  document.getElementById("deepRemoveModal").classList.remove("hidden");
+  syncDrConfirmLabel();
+
+  try {
+    const data = await api("/api/apps/leftovers", {
+      method: "POST",
+      body: JSON.stringify({ manager: rmMgr, id: rmId, name: rmName }),
+    });
+    if (!drState || drState.id !== rmId) return;
+    drState.items = data.items || [];
+    const chip = document.getElementById("drTotalChip");
+    if (!drState.items.length) {
+      chip.textContent = "No extra leftovers found";
+      document.getElementById("drList").innerHTML = `<div class="muted">No extra leftover folders found (uninstall will still run cleanly).</div>`;
+    } else {
+      chip.textContent = `${drState.items.length} leftover(s) · ${data.total_human}`;
+      document.getElementById("drList").innerHTML = drState.items
+        .map(
+          (item) => `<label class="dr-item">
+            <input type="checkbox" data-lp="${escapeHtml(item.path)}" ${item.default ? "checked" : ""} />
+            <div class="dr-item-body">
+              <div class="dr-path" title="${escapeHtml(item.path)}"><span class="dr-kind">${escapeHtml(item.kind)}</span>${escapeHtml(item.path)}</div>
+            </div>
+            <span class="dr-size">${escapeHtml(item.size_human)}</span>
+          </label>`
+        )
+        .join("");
+    }
+    syncDrConfirmLabel();
+  } catch (err) {
+    document.getElementById("drTotalChip").textContent = "Scan error";
+    document.getElementById("drList").innerHTML = `<div class="muted">Leftover scan failed: ${escapeHtml(err.message)}</div>`;
+  }
 });
 
 document.querySelectorAll("[data-boost]").forEach((btn) =>

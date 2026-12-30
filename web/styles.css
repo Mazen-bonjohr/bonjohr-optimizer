@@ -162,6 +162,21 @@ body[data-meter="gauge"] .stat-card .stat-head-row { justify-content: space-betw
 .icon-btn.running .activity-dot { display: inline-block; }
 .icon-btn.running { border-color: color-mix(in srgb, var(--accent) 45%, transparent); color: #f8fafc; }
 
+/* Deep Uninstall (Revo Mode) */
+.dr-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 8px; }
+.dr-list { max-height: 230px; }
+.dr-item {
+  display: flex; align-items: center; gap: 10px;
+  background: var(--bg-elev); border: 1px solid var(--border); border-radius: 9px; padding: 8px 11px;
+  cursor: pointer;
+}
+.dr-item:hover { border-color: rgba(251, 113, 133, 0.35); }
+.dr-item input { accent-color: var(--rose); width: 15px; height: 15px; flex-shrink: 0; }
+.dr-item-body { min-width: 0; flex: 1; }
+.dr-path { font-family: var(--mono); font-size: 11px; color: #cbd5e1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dr-kind { font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.05em; font-weight: 700; padding: 1px 6px; border-radius: 999px; background: rgba(148,163,184,0.14); color: #cbd5e1; margin-right: 6px; }
+.dr-size { font-family: var(--mono); font-size: 11.5px; color: var(--rose); white-space: nowrap; font-weight: 600; }
+
 /* Task Manager */
 .head-with-tabs { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .mini-tabs .tab { padding: 4px 10px; font-size: 11.5px; }
