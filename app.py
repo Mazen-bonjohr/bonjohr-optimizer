@@ -2272,9 +2272,42 @@ class AppSettings:
         if not url.startswith("https://"):
             base["message"] = "Invalid update URL (must use HTTPS)."
             return base
+        gh_match = re.match(r"^https://api\.github\.com/repos/([A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+)/releases/latest/?$", url)
+        # Prefer git ls-remote when inside a git clone (works for private repos & tags without Releases)
+        if gh_match and (BASE_DIR / ".git").exists() and shutil.which("git"):
+            git_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+            rc_tags, out_tags, _ = run_cmd(["git", "-C", str(BASE_DIR), "ls-remote", "--tags", "--refs", "origin"], timeout=10, env=git_env)
+            rc_head, out_head, _ = run_cmd(["git", "-C", str(BASE_DIR), "ls-remote", "origin", "HEAD"], timeout=10, env=git_env)
+            rc_loc, out_loc, _ = run_cmd(["git", "-C", str(BASE_DIR), "rev-parse", "HEAD"], timeout=4)
+            if rc_head == 0 and out_head:
+                remote_sha = out_head.split()[0].strip()
+                local_sha = out_loc.strip() if rc_loc == 0 else ""
+                tags: list[str] = []
+                if rc_tags == 0 and out_tags:
+                    for line in out_tags.splitlines():
+                        parts = line.split("\t")
+                        if len(parts) == 2 and parts[1].startswith("refs/tags/"):
+                            tag = parts[1][len("refs/tags/"):].strip()
+                            if re.search(r"\d", tag):
+                                tags.append(tag)
+                if tags:
+                    tags.sort(key=_parse_version_tuple, reverse=True)
+                    best = tags[0]
+                    best_label = best if best.startswith("v") else f"v{best}"
+                    base["latest_version"] = best.lstrip("v")
+                    base["latest_label"] = best_label
+                    if _parse_version_tuple(best) > _parse_version_tuple(APP_VERSION):
+                        base["update_available"] = True
+                        base["message"] = f"Update available: {best_label} (installed: {APP_VERSION_LABEL}). Click Update Now."
+                        return base
+                if local_sha and remote_sha and local_sha != remote_sha:
+                    base["update_available"] = True
+                    base["message"] = f"New update available on GitHub ({remote_sha[:7]}). Click Update Now."
+                    return base
+                base["message"] = f"You are on the latest version ({APP_VERSION_LABEL})."
+                return base
         try:
             data = None
-            gh_match = re.match(r"^https://api\.github\.com/repos/([A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+)/releases/latest/?$", url)
             try:
                 req = urllib.request.Request(url, headers={"User-Agent": f"BonjohrOptimizer/{APP_VERSION}"})
                 with urllib.request.urlopen(req, timeout=8) as resp:
