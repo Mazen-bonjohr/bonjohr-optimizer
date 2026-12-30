@@ -264,7 +264,11 @@ def dir_size(path: Path) -> int:
 
 def safe_clear_dir(path: Path) -> int:
     resolved = path.resolve()
-    if resolved == HOME or HOME not in resolved.parents:
+    allowed_roots = [HOME.resolve(), LOCALAPPDATA.resolve(), APPDATA.resolve()]
+    temp_env = os.environ.get("TEMP")
+    if temp_env:
+        allowed_roots.append(Path(temp_env).resolve())
+    if resolved in allowed_roots or not any(r in resolved.parents for r in allowed_roots):
         raise ValueError(f"Refusing to clear unsafe path: {resolved}")
     if not resolved.exists() or path.is_symlink():
         return 0
@@ -362,7 +366,9 @@ def read_uptime() -> str:
     if os.name != "nt":
         return "—"
     try:
-        seconds = int(ctypes.windll.kernel32.GetTickCount64() // 1000)
+        fn = ctypes.windll.kernel32.GetTickCount64
+        fn.restype = ctypes.c_ulonglong
+        seconds = int(fn() // 1000)
         days, rem = divmod(seconds, 86400)
         hours, rem = divmod(rem, 3600)
         mins, _ = divmod(rem, 60)
@@ -625,7 +631,7 @@ def _is_protected_process(pid: int, name: str, cmdline: str = "") -> bool:
     low_cmd = (cmdline or "").lower()
     if low_name in _WIN_PROTECTED_NAMES:
         return True
-    if "bonjohr-optimizer" in low_cmd or "bonjohr-profile" in low_cmd or "app_win.py" in low_cmd:
+    if "bonjohr-optimizer" in low_cmd or "bonjohroptimizer" in low_cmd or "bonjohr-profile" in low_cmd or "app_win.py" in low_cmd:
         return True
     if "digitalzen" in low_name or "digitalzen" in low_cmd:
         return True
@@ -845,7 +851,7 @@ def find_browser_cookie_files() -> tuple[list[tuple[str, Path]], list[str]]:
                 fp = entry / rel
                 if fp.is_file() and not fp.is_symlink():
                     resolved = fp.resolve()
-                    if "bonjohr-profile" not in resolved.parts:
+                    if "bonjohr-profile" not in str(resolved).lower() and "bonjohroptimizer" not in str(resolved).lower():
                         found.append((label, resolved))
                         matched = True
         if matched and label not in browsers_seen:
@@ -1212,6 +1218,12 @@ def trim_windows_working_sets(job_id: str) -> int:
     if os.name == "nt":
         k32 = ctypes.windll.kernel32
         psapi = ctypes.windll.psapi
+        k32.OpenProcess.argtypes = [ctypes.wintypes.DWORD, ctypes.wintypes.BOOL, ctypes.wintypes.DWORD]
+        k32.OpenProcess.restype = ctypes.wintypes.HANDLE
+        k32.CloseHandle.argtypes = [ctypes.wintypes.HANDLE]
+        k32.CloseHandle.restype = ctypes.wintypes.BOOL
+        psapi.EmptyWorkingSet.argtypes = [ctypes.wintypes.HANDLE]
+        psapi.EmptyWorkingSet.restype = ctypes.wintypes.BOOL
         PROCESS_SET_QUOTA = 0x0100
         PROCESS_QUERY_INFORMATION = 0x0400
         rc, out, _ = run_ps("Get-Process | ForEach-Object { $_.Id }", timeout=10)
@@ -1874,7 +1886,10 @@ _drag_state: dict[str, Any] | None = None
 def _find_win_hwnd() -> int:
     if os.name != "nt":
         return 0
-    return int(ctypes.windll.user32.FindWindowW(None, "Bonjohr Optimizer") or 0)
+    u32 = ctypes.windll.user32
+    u32.FindWindowW.argtypes = [ctypes.wintypes.LPCWSTR, ctypes.wintypes.LPCWSTR]
+    u32.FindWindowW.restype = ctypes.wintypes.HWND
+    return int(u32.FindWindowW(None, "Bonjohr Optimizer") or 0)
 
 
 def window_control(action: str, mode: str = "move") -> tuple[bool, str]:
@@ -1882,6 +1897,13 @@ def window_control(action: str, mode: str = "move") -> tuple[bool, str]:
     if os.name != "nt":
         return False, "Windows only"
     u32 = ctypes.windll.user32
+    u32.ShowWindow.argtypes = [ctypes.wintypes.HWND, ctypes.c_int]
+    u32.ShowWindow.restype = ctypes.wintypes.BOOL
+    u32.IsZoomed.argtypes = [ctypes.wintypes.HWND]
+    u32.IsZoomed.restype = ctypes.wintypes.BOOL
+    u32.GetCursorPos.argtypes = [ctypes.POINTER(ctypes.wintypes.POINT)]
+    u32.GetWindowRect.argtypes = [ctypes.wintypes.HWND, ctypes.POINTER(ctypes.wintypes.RECT)]
+    u32.MoveWindow.argtypes = [ctypes.wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.wintypes.BOOL]
     hwnd = _find_win_hwnd()
     if not hwnd:
         return False, "Window not found"
