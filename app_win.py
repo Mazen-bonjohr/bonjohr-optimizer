@@ -1793,6 +1793,77 @@ def set_self_autostart(enabled: bool) -> bool:
     return False
 
 
+_HIGH_IMPACT_HINTS = (
+    "steam", "epic", "discord", "chrome", "edge", "brave", "firefox", "opera",
+    "spotify", "teams", "slack", "zoom", "onedrive", "dropbox", "adobe", "riot",
+    "battle.net", "ubisoft", "origin", "ea app", "obs", "docker", "vscode", "code",
+    "nvidia", "razer", "icue", "lghub", "armoury", "wallpaper",
+)
+_MED_IMPACT_HINTS = (
+    "update", "updater", "helper", "tray", "sync", "cloud", "agent", "daemon",
+    "launcher", "security", "defender", "realtek", "audio", "bluetooth",
+)
+
+
+def _startup_impact(name: str, cmd: str) -> str:
+    low = f"{name} {cmd}".lower()
+    if any(h in low for h in _HIGH_IMPACT_HINTS):
+        return "High"
+    if any(h in low for h in _MED_IMPACT_HINTS):
+        return "Medium"
+    return "Low"
+
+
+def _startup_shortcut_roots() -> list[Path]:
+    return [
+        APPDATA / "Microsoft/Windows/Start Menu/Programs",
+        Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "Microsoft/Windows/Start Menu/Programs",
+    ]
+
+
+def list_available_startup_apps() -> list[dict[str, Any]]:
+    apps: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    existing = {x["name"].lower() for x in list_startup_apps()}
+    for root in _startup_shortcut_roots():
+        if not root.is_dir():
+            continue
+        try:
+            for lnk in sorted(root.rglob("*.lnk")):
+                stem = lnk.stem.strip()
+                low = stem.lower()
+                if not stem or low in seen or low in existing or "uninstall" in low or "digitalzen" in low:
+                    continue
+                seen.add(low)
+                apps.append({
+                    "file": str(lnk),
+                    "name": stem,
+                    "comment": str(lnk.parent.name),
+                    "exec": str(lnk),
+                })
+        except OSError:
+            continue
+    apps.sort(key=lambda a: a["name"].lower())
+    return apps[:200]
+
+
+def add_startup_app(src_path: str) -> tuple[bool, str]:
+    try:
+        src = Path(src_path).resolve()
+    except OSError:
+        return False, "Invalid shortcut path."
+    allowed = [r.resolve() for r in _startup_shortcut_roots() if r.is_dir()]
+    if src.suffix.lower() != ".lnk" or not src.is_file() or not any(r in src.parents for r in allowed):
+        return False, "Only Start Menu shortcuts (.lnk) can be added."
+    try:
+        STARTUP_DIR.mkdir(parents=True, exist_ok=True)
+        dst = STARTUP_DIR / src.name
+        shutil.copy2(str(src), str(dst))
+        return True, f"Added {src.stem} to Startup."
+    except OSError as exc:
+        return False, str(exc)
+
+
 def list_startup_apps() -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     if winreg is not None:
@@ -1816,6 +1887,7 @@ def list_startup_apps() -> list[dict[str, Any]]:
                                 "exec": str(val),
                                 "enabled": enabled,
                                 "is_self": name == AUTOSTART_VALUE_NAME,
+                                "impact": _startup_impact(name, str(val)),
                             }
                         )
             except OSError:
@@ -1827,14 +1899,16 @@ def list_startup_apps() -> list[dict[str, Any]]:
             enabled = not fp.name.lower().endswith(".disabled")
             if _is_excluded_startup_entry(fp.name, str(fp)):
                 continue
+            clean_name = fp.name.replace(".disabled", "")
             items.append(
                 {
                     "file": f"dir:{fp.name}",
-                    "name": fp.name.replace(".disabled", ""),
+                    "name": clean_name,
                     "comment": "Windows Startup Folder",
                     "exec": str(fp),
                     "enabled": enabled,
                     "is_self": False,
+                    "impact": _startup_impact(clean_name, str(fp)),
                 }
             )
     items.sort(key=lambda x: (0 if x["is_self"] else 1, x["name"].lower()))
@@ -1936,7 +2010,16 @@ class AppSettings:
         self._auto_trim_running = False
 
     def _load(self) -> dict[str, Any]:
-        defaults = {"auto_ram_trim": False, "auto_ram_threshold": 85, "auto_ram_cooldown_sec": 300, "close_to_tray": True, "update_url": ""}
+        defaults = {
+            "auto_ram_trim": False,
+            "auto_ram_threshold": 85,
+            "auto_ram_cooldown_sec": 300,
+            "auto_clean_enabled": False,
+            "auto_clean_interval_hours": 168,
+            "last_auto_clean_ts": 0.0,
+            "close_to_tray": True,
+            "update_url": "",
+        }
         try:
             if APP_CFG_PATH.exists():
                 raw = json.loads(APP_CFG_PATH.read_text(encoding="utf-8"))
@@ -1944,6 +2027,9 @@ class AppSettings:
                     defaults["auto_ram_trim"] = bool(raw.get("auto_ram_trim", False))
                     defaults["auto_ram_threshold"] = max(50, min(95, int(raw.get("auto_ram_threshold", 85))))
                     defaults["auto_ram_cooldown_sec"] = max(60, min(3600, int(raw.get("auto_ram_cooldown_sec", 300))))
+                    defaults["auto_clean_enabled"] = bool(raw.get("auto_clean_enabled", False))
+                    defaults["auto_clean_interval_hours"] = max(24, min(720, int(raw.get("auto_clean_interval_hours", 168))))
+                    defaults["last_auto_clean_ts"] = float(raw.get("last_auto_clean_ts", 0.0))
                     defaults["close_to_tray"] = bool(raw.get("close_to_tray", True))
                     defaults["update_url"] = str(raw.get("update_url", "")).strip()[:300]
         except Exception:
@@ -1977,6 +2063,13 @@ class AppSettings:
         with self._lock:
             if "auto_ram_trim" in body:
                 self._config["auto_ram_trim"] = bool(body["auto_ram_trim"])
+            if "auto_clean_enabled" in body:
+                self._config["auto_clean_enabled"] = bool(body["auto_clean_enabled"])
+            if "auto_clean_interval_hours" in body:
+                try:
+                    self._config["auto_clean_interval_hours"] = max(24, min(720, int(body["auto_clean_interval_hours"])))
+                except (TypeError, ValueError):
+                    pass
             if "close_to_tray" in body:
                 self._config["close_to_tray"] = bool(body["close_to_tray"])
             if "auto_ram_threshold" in body:
@@ -1988,6 +2081,19 @@ class AppSettings:
                 self._config["update_url"] = _normalize_update_url(body["update_url"])
             self._save()
         return self.get()
+
+    def maybe_trigger_auto_clean(self) -> None:
+        with self._lock:
+            if not self._config.get("auto_clean_enabled"):
+                return
+            interval_sec = float(self._config.get("auto_clean_interval_hours", 168)) * 3600.0
+            last_ts = float(self._config.get("last_auto_clean_ts", 0.0))
+            if time.time() - last_ts < interval_sec:
+                return
+            self._config["last_auto_clean_ts"] = time.time()
+            self._save()
+        job_id = create_job("Scheduled Auto-Clean", "clean win_temp")
+        threading.Thread(target=execute_cleanup_job, args=(job_id, ["win_temp"]), daemon=True).start()
 
     def maybe_trigger_auto_ram_trim(self, used_pct: float) -> str:
         with self._lock:
@@ -2284,6 +2390,26 @@ def _win_ping_ms(host: str) -> float | None:
     return None
 
 
+_DNS_PRESETS = {
+    "cloudflare": ("1.1.1.1", "1.0.0.1"),
+    "google": ("8.8.8.8", "8.8.4.4"),
+    "quad9": ("9.9.9.9", "149.112.112.112"),
+    "opendns": ("208.67.222.222", "208.67.220.220"),
+}
+
+
+def _parallel_dns_pings() -> dict[str, float | None]:
+    results: dict[str, float | None] = {}
+    def probe(name: str, ip: str) -> None:
+        results[name] = _win_ping_ms(ip)
+    threads = [threading.Thread(target=probe, args=(k, v[0]), daemon=True) for k, v in _DNS_PRESETS.items()]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=3.5)
+    return results
+
+
 def _get_dns_status_uncached() -> dict[str, Any]:
     conn_name = "Active Adapter"
     servers: list[str] = []
@@ -2302,16 +2428,19 @@ def _get_dns_status_uncached() -> dict[str, Any]:
         except Exception:
             pass
     preset = "auto"
-    if any(s in ("1.1.1.1", "1.0.0.1") for s in servers):
-        preset = "cloudflare"
-    elif any(s in ("8.8.8.8", "8.8.4.4") for s in servers):
-        preset = "google"
+    for p_name, (p1, p2) in _DNS_PRESETS.items():
+        if any(s in (p1, p2) for s in servers):
+            preset = p_name
+            break
+    pings = _parallel_dns_pings()
     return {
         "connection": conn_name,
         "dns_servers": servers,
         "preset": preset,
-        "cloudflare_ms": _win_ping_ms("1.1.1.1"),
-        "google_ms": _win_ping_ms("8.8.8.8"),
+        "cloudflare_ms": pings.get("cloudflare"),
+        "google_ms": pings.get("google"),
+        "quad9_ms": pings.get("quad9"),
+        "opendns_ms": pings.get("opendns"),
     }
 
 
@@ -2322,13 +2451,36 @@ def get_dns_status() -> dict[str, Any]:
 def execute_dns_switch_job(job_id: str, preset: str) -> None:
     if preset == "auto":
         script = "Get-NetAdapter | Where-Object {$_.Status -eq 'Up'} | Set-DnsClientServerAddress -ResetServerAddresses"
-    elif preset == "cloudflare":
-        script = "Get-NetAdapter | Where-Object {$_.Status -eq 'Up'} | Set-DnsClientServerAddress -ServerAddresses ('1.1.1.1','1.0.0.1')"
+    elif preset in _DNS_PRESETS:
+        p1, p2 = _DNS_PRESETS[preset]
+        script = f"Get-NetAdapter | Where-Object {{$_.Status -eq 'Up'}} | Set-DnsClientServerAddress -ServerAddresses ('{p1}','{p2}')"
     else:
-        script = "Get-NetAdapter | Where-Object {$_.Status -eq 'Up'} | Set-DnsClientServerAddress -ServerAddresses ('8.8.8.8','8.8.4.4')"
+        finish_job(job_id, "error")
+        return
     rc = run_cmd_streaming(job_id, ["powershell", "-NoProfile", "-Command", script], timeout=20)
     run_cmd_streaming(job_id, ["ipconfig", "/flushdns"], timeout=15)
+    with _cache_lock:
+        _static_cache.pop("dns_status", None)
     finish_job(job_id, "done" if rc == 0 else "error")
+
+
+def execute_dns_benchmark_job(job_id: str) -> None:
+    append_job_log(job_id, "Benchmarking public DNS resolvers in parallel...")
+    pings = _parallel_dns_pings()
+    valid: list[tuple[float, str]] = []
+    for k, (ip, _) in _DNS_PRESETS.items():
+        ms = pings.get(k)
+        append_job_log(job_id, f"  {k.capitalize():10s} ({ip:15s}): {f'{ms} ms' if ms is not None else 'timeout'}")
+        if ms is not None:
+            valid.append((ms, k))
+    if not valid:
+        append_job_log(job_id, "No DNS servers responded.")
+        finish_job(job_id, "error")
+        return
+    valid.sort(key=lambda x: x[0])
+    best_ms, best_preset = valid[0]
+    append_job_log(job_id, f"\nFastest: {best_preset.capitalize()} ({best_ms} ms). Applying...")
+    execute_dns_switch_job(job_id, best_preset)
 
 
 def execute_optimize_internet_job(job_id: str) -> None:
@@ -2653,7 +2805,23 @@ class BonjohrWinHandler(BaseHTTPRequestHandler):
         elif path == "/api/startup":
             self.send_json({"items": list_startup_apps(), "self_enabled": is_self_autostart_enabled()})
         elif path == "/api/startup/available":
-            self.send_json({"apps": []})
+            self.send_json({"apps": list_available_startup_apps()})
+        elif path == "/api/health/export":
+            stats = get_stats()
+            snapshot = {
+                "exported_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "app": f"Bonjohr Optimizer {APP_VERSION_LABEL}",
+                "platform": "windows",
+                "system": stats.get("system"),
+                "memory": stats.get("memory"),
+                "gpu": stats.get("gpu"),
+                "disks": stats.get("disks"),
+                "health": get_health(),
+                "power_plan": get_active_power_profile(),
+                "startup_apps": list_startup_apps(),
+                "installed_apps": list_installed_apps(),
+            }
+            self.send_json(snapshot)
         elif path == "/api/settings/app":
             self.send_json(_app_settings.get())
         elif path == "/api/app/update-check":
@@ -2788,6 +2956,9 @@ class BonjohrWinHandler(BaseHTTPRequestHandler):
         elif path == "/api/startup/toggle":
             ok = toggle_startup_app(str(body.get("file", "")), bool(body.get("enabled", False)))
             self.send_json({"ok": ok, "self_enabled": is_self_autostart_enabled()}, status=200 if ok else 404)
+        elif path == "/api/startup/add":
+            ok, msg = add_startup_app(str(body.get("file", "")))
+            self.send_json({"ok": ok, "message": msg, "self_enabled": is_self_autostart_enabled()}, status=200 if ok else 400)
         elif path == "/api/startup/remove":
             ok = remove_startup_app(str(body.get("file", "")))
             self.send_json({"ok": ok, "self_enabled": is_self_autostart_enabled()}, status=200 if ok else 404)
@@ -2848,11 +3019,15 @@ class BonjohrWinHandler(BaseHTTPRequestHandler):
             self.send_json({"job_id": job_id})
         elif path == "/api/network/dns":
             preset = str(body.get("preset", ""))
-            if preset not in ("cloudflare", "google", "auto"):
+            if preset not in ("cloudflare", "google", "quad9", "opendns", "auto"):
                 self.send_json({"error": "Invalid DNS preset."}, status=400)
                 return
             job_id = create_job(f"Switch DNS ({preset.capitalize()})", f"Set DNS ({preset}) + flush")
             threading.Thread(target=execute_dns_switch_job, args=(job_id, preset), daemon=True).start()
+            self.send_json({"job_id": job_id})
+        elif path == "/api/network/dns-benchmark":
+            job_id = create_job("Benchmark & Apply Fastest DNS", "ping 1.1.1.1 / 8.8.8.8 / 9.9.9.9 / 208.67.222.222")
+            threading.Thread(target=execute_dns_benchmark_job, args=(job_id,), daemon=True).start()
             self.send_json({"job_id": job_id})
         elif path == "/api/network/optimize":
             job_id = create_job("Optimize Internet", "ipconfig /flushdns + latency check")
@@ -2929,6 +3104,7 @@ def main() -> None:
     args = parser.parse_args()
     read_cpu_pct()
     threading.Thread(target=lambda: _discord_rpc.set_view("Overview"), daemon=True).start()
+    threading.Thread(target=lambda: (time.sleep(8), _app_settings.maybe_trigger_auto_clean()), daemon=True).start()
     server = ThreadingHTTPServer(("127.0.0.1", args.port), BonjohrWinHandler)
     print(f"READY {server.server_address[1]} {AUTH_TOKEN}", flush=True)
     try:

@@ -320,6 +320,7 @@
             </div>
             <div class="btn-row">
               <span class="chip" id="dnsConnChip">DNS: —</span>
+              <button class="btn-secondary" id="btnBenchmarkDns">Benchmark Fastest</button>
               <button class="btn-primary" id="btnOptimizeInternet">Optimize Internet</button>
             </div>
           </div>
@@ -331,6 +332,14 @@
             <button class="choice-card dns-card" data-dns-preset="google">
               <strong>Google (8.8.8.8)</strong>
               <span id="dnsGgPing">Checking latency…</span>
+            </button>
+            <button class="choice-card dns-card" data-dns-preset="quad9">
+              <strong>Quad9 (9.9.9.9)</strong>
+              <span id="dnsQ9Ping">Checking latency…</span>
+            </button>
+            <button class="choice-card dns-card" data-dns-preset="opendns">
+              <strong>OpenDNS (208.67.222.222)</strong>
+              <span id="dnsOdPing">Checking latency…</span>
             </button>
             <button class="choice-card dns-card" data-dns-preset="auto">
               <strong>Automatic (ISP / Router)</strong>
@@ -554,7 +563,10 @@
           <div class="card">
             <div class="card-head">
               <h2>Secure Boot &amp; Kernel Tuning</h2>
-              <button class="btn-secondary" id="btnRefreshHealth">Refresh</button>
+              <div class="btn-row">
+                <button class="btn-secondary" id="btnExportSnapshot">Export Snapshot</button>
+                <button class="btn-secondary" id="btnRefreshHealth">Refresh</button>
+              </div>
             </div>
             <div class="kv-grid">
               <div class="kv"><span>Secure Boot</span><strong id="hlSb">—</strong></div>
@@ -640,6 +652,18 @@
                 <span class="theme-swatches"><i style="background:#60a5fa"></i><i style="background:#cbd5e1"></i></span>
                 <strong>Ice Stealth</strong>
               </button>
+              <button class="theme-card" data-set-theme="ramadan">
+                <span class="theme-swatches"><i style="background:#f59e0b"></i><i style="background:#2dd4bf"></i></span>
+                <strong>Ramadan Gold</strong>
+              </button>
+              <button class="theme-card" data-set-theme="midnight">
+                <span class="theme-swatches"><i style="background:#38bdf8"></i><i style="background:#818cf8"></i></span>
+                <strong>Midnight OLED</strong>
+              </button>
+              <button class="theme-card" data-set-theme="matrix">
+                <span class="theme-swatches"><i style="background:#22c55e"></i><i style="background:#86efac"></i></span>
+                <strong>Matrix</strong>
+              </button>
               <button class="theme-card theme-christmas" data-set-theme="christmas">
                 <span class="theme-swatches"><i style="background:#ef4444"></i><i style="background:#22c55e"></i><i style="background:#fbbf24"></i></span>
                 <strong>❄ Christmas &amp; Snow</strong>
@@ -691,6 +715,16 @@
                   <option value="macos">macOS (Traffic Lights)</option>
                 </select>
               </label>
+              <div class="setting-row range-row">
+                <div class="range-head">
+                  <div>
+                    <strong>Glass Opacity</strong>
+                    <span>Adjust card translucency across the app.</span>
+                  </div>
+                  <span class="chip" id="setGlassOpacityVal">85%</span>
+                </div>
+                <input type="range" class="range-input" id="setGlassOpacity" min="55" max="100" step="1" value="85" />
+              </div>
             </div>
           </div>
         </div>
@@ -724,6 +758,22 @@
                   <input type="checkbox" id="setAutoRamTrim" />
                   <span class="slider"></span>
                 </label>
+              </div>
+              <div class="setting-row toggle-row">
+                <div>
+                  <strong>Scheduled Auto-Clean</strong>
+                  <span>Automatically clean safe temp caches in the background on schedule.</span>
+                </div>
+                <div class="btn-row" style="gap:8px;flex-wrap:nowrap">
+                  <select class="setting-select" id="setAutoCleanInterval" style="padding:4px 7px;font-size:11.5px">
+                    <option value="24">Daily</option>
+                    <option value="168">Weekly</option>
+                  </select>
+                  <label class="switch" aria-label="Toggle Scheduled Auto-Clean">
+                    <input type="checkbox" id="setAutoClean" />
+                    <span class="slider"></span>
+                  </label>
+                </div>
               </div>
               <div class="setting-row toggle-row">
                 <div>

@@ -2039,6 +2039,22 @@ def set_self_autostart(enabled: bool) -> bool:
     return False
 
 
+_HIGH_IMPACT_HINTS = (
+    "steam", "epic", "discord", "chrome", "brave", "firefox", "opera",
+    "spotify", "slack", "zoom", "obs", "vscode", "code", "lutris", "heroic",
+)
+_MED_IMPACT_HINTS = ("update", "helper", "tray", "sync", "cloud", "agent", "daemon", "launcher")
+
+
+def _startup_impact(name: str, cmd: str) -> str:
+    low = f"{name} {cmd}".lower()
+    if any(h in low for h in _HIGH_IMPACT_HINTS):
+        return "High"
+    if any(h in low for h in _MED_IMPACT_HINTS):
+        return "Medium"
+    return "Low"
+
+
 def list_startup_apps() -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     if not AUTOSTART_DIR.is_dir():
@@ -2064,6 +2080,7 @@ def list_startup_apps() -> list[dict[str, Any]]:
                 "exec": entry.get("Exec", ""),
                 "enabled": enabled,
                 "is_self": fp.name == AUTOSTART_SELF_FILE.name,
+                "impact": _startup_impact(entry.get("Name") or fp.stem, entry.get("Exec", "")),
             }
         )
     items.sort(key=lambda x: (0 if x["is_self"] else 1, x["name"].lower()))
@@ -2165,6 +2182,9 @@ class AppSettings:
             "auto_ram_trim": False,
             "auto_ram_threshold": 85,
             "auto_ram_cooldown_sec": 300,
+            "auto_clean_enabled": False,
+            "auto_clean_interval_hours": 168,
+            "last_auto_clean_ts": 0.0,
             "close_to_tray": False,
             "update_url": "",
         }
@@ -2177,6 +2197,9 @@ class AppSettings:
                     defaults["auto_ram_threshold"] = max(50, min(95, thr))
                     cd = int(raw.get("auto_ram_cooldown_sec", 300))
                     defaults["auto_ram_cooldown_sec"] = max(60, min(3600, cd))
+                    defaults["auto_clean_enabled"] = bool(raw.get("auto_clean_enabled", False))
+                    defaults["auto_clean_interval_hours"] = max(24, min(720, int(raw.get("auto_clean_interval_hours", 168))))
+                    defaults["last_auto_clean_ts"] = float(raw.get("last_auto_clean_ts", 0.0))
                     defaults["close_to_tray"] = bool(raw.get("close_to_tray", False))
                     url = str(raw.get("update_url", "")).strip()
                     defaults["update_url"] = url[:300]
@@ -2210,6 +2233,13 @@ class AppSettings:
         with self._lock:
             if "auto_ram_trim" in body:
                 self._config["auto_ram_trim"] = bool(body["auto_ram_trim"])
+            if "auto_clean_enabled" in body:
+                self._config["auto_clean_enabled"] = bool(body["auto_clean_enabled"])
+            if "auto_clean_interval_hours" in body:
+                try:
+                    self._config["auto_clean_interval_hours"] = max(24, min(720, int(body["auto_clean_interval_hours"])))
+                except (TypeError, ValueError):
+                    pass
             if "close_to_tray" in body:
                 self._config["close_to_tray"] = bool(body["close_to_tray"])
             if "auto_ram_threshold" in body:
@@ -2228,6 +2258,19 @@ class AppSettings:
                 self._config["update_url"] = _normalize_update_url(body["update_url"])
             self._save()
         return self.get()
+
+    def maybe_trigger_auto_clean(self) -> None:
+        with self._lock:
+            if not self._config.get("auto_clean_enabled"):
+                return
+            interval_sec = float(self._config.get("auto_clean_interval_hours", 168)) * 3600.0
+            last_ts = float(self._config.get("last_auto_clean_ts", 0.0))
+            if time.time() - last_ts < interval_sec:
+                return
+            self._config["last_auto_clean_ts"] = time.time()
+            self._save()
+        job_id = create_job("Scheduled Auto-Clean", "clean thumbnails, pip_cache, font_cache")
+        threading.Thread(target=execute_cleanup_job, args=(job_id, ["thumbnails", "pip_cache", "font_cache"]), daemon=True).start()
 
     def maybe_trigger_auto_ram_trim(self, used_pct: float) -> str:
         with self._lock:
@@ -2444,6 +2487,26 @@ def _get_active_nm_connection() -> str:
     return ""
 
 
+_DNS_PRESETS = {
+    "cloudflare": ("1.1.1.1", "1.0.0.1"),
+    "google": ("8.8.8.8", "8.8.4.4"),
+    "quad9": ("9.9.9.9", "149.112.112.112"),
+    "opendns": ("208.67.222.222", "208.67.220.220"),
+}
+
+
+def _parallel_dns_pings() -> dict[str, float | None]:
+    results: dict[str, float | None] = {}
+    def probe(name: str, ip: str) -> None:
+        results[name] = _ping_ms(ip)
+    threads = [threading.Thread(target=probe, args=(k, v[0]), daemon=True) for k, v in _DNS_PRESETS.items()]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=3.5)
+    return results
+
+
 def get_dns_status() -> dict[str, Any]:
     con = _get_active_nm_connection()
     dns_list: list[str] = []
@@ -2452,20 +2515,21 @@ def get_dns_status() -> dict[str, Any]:
         if rc == 0 and out:
             dns_list = [x.strip() for x in out.replace(",", " ").split() if x.strip()]
     preset = "auto"
-    if dns_list and dns_list[0].startswith("1.1.1.1"):
-        preset = "cloudflare"
-    elif dns_list and dns_list[0].startswith("8.8.8.8"):
-        preset = "google"
-    elif dns_list:
+    for p_name, (p1, p2) in _DNS_PRESETS.items():
+        if any(s in (p1, p2) for s in dns_list):
+            preset = p_name
+            break
+    if preset == "auto" and dns_list:
         preset = "custom"
-    cf_ms = _ping_ms("1.1.1.1")
-    gg_ms = _ping_ms("8.8.8.8")
+    pings = _parallel_dns_pings()
     return {
         "connection": con or "Unknown",
         "dns_servers": dns_list,
         "preset": preset,
-        "cloudflare_ms": cf_ms,
-        "google_ms": gg_ms,
+        "cloudflare_ms": pings.get("cloudflare"),
+        "google_ms": pings.get("google"),
+        "quad9_ms": pings.get("quad9"),
+        "opendns_ms": pings.get("opendns"),
     }
 
 
@@ -2475,11 +2539,8 @@ def execute_dns_switch_job(job_id: str, preset: str) -> None:
         append_job_log(job_id, "ERROR: No active Ethernet/Wi-Fi NetworkManager connection found.")
         finish_job(job_id, "error")
         return
-    dns_map = {
-        "cloudflare": ("1.1.1.1 1.0.0.1", "yes"),
-        "google": ("8.8.8.8 8.8.4.4", "yes"),
-        "auto": ("", "no"),
-    }
+    dns_map = {k: (f"{v[0]} {v[1]}", "yes") for k, v in _DNS_PRESETS.items()}
+    dns_map["auto"] = ("", "no")
     servers, ignore_auto = dns_map[preset]
     append_job_log(job_id, f"Connection: {con}")
     cmd = ["nmcli", "con", "mod", con, "ipv4.dns", servers, "ipv4.ignore-auto-dns", ignore_auto]
@@ -2494,6 +2555,25 @@ def execute_dns_switch_job(job_id: str, preset: str) -> None:
         finish_job(job_id, "done")
     else:
         finish_job(job_id, "error", {"exit_code": rc})
+
+
+def execute_dns_benchmark_job(job_id: str) -> None:
+    append_job_log(job_id, "Benchmarking public DNS resolvers in parallel...")
+    pings = _parallel_dns_pings()
+    valid: list[tuple[float, str]] = []
+    for k, (ip, _) in _DNS_PRESETS.items():
+        ms = pings.get(k)
+        append_job_log(job_id, f"  {k.capitalize():10s} ({ip:15s}): {f'{ms} ms' if ms is not None else 'timeout'}")
+        if ms is not None:
+            valid.append((ms, k))
+    if not valid:
+        append_job_log(job_id, "No DNS servers responded.")
+        finish_job(job_id, "error")
+        return
+    valid.sort(key=lambda x: x[0])
+    best_ms, best_preset = valid[0]
+    append_job_log(job_id, f"\nFastest: {best_preset.capitalize()} ({best_ms} ms). Applying...")
+    execute_dns_switch_job(job_id, best_preset)
 
 
 def execute_optimize_internet_job(job_id: str) -> None:
@@ -3013,6 +3093,22 @@ class BonjohrHandler(BaseHTTPRequestHandler):
         elif path == "/api/cleanup/orphans":
             items = scan_orphan_leftovers()
             self.send_json({"items": items, "total_human": format_bytes(sum(i["size_bytes"] for i in items))})
+        elif path == "/api/health/export":
+            stats = get_stats()
+            snapshot = {
+                "exported_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "app": f"Bonjohr Optimizer {APP_VERSION_LABEL}",
+                "platform": "linux",
+                "system": stats.get("system"),
+                "memory": stats.get("memory"),
+                "gpu": stats.get("gpu"),
+                "disks": stats.get("disks"),
+                "health": get_health(),
+                "power_profile": get_active_power_profile(),
+                "startup_apps": list_startup_apps(),
+                "installed_apps": list_installed_apps(),
+            }
+            self.send_json(snapshot)
         elif path == "/api/health":
             self.send_json(get_health())
         elif path == "/api/cleanup/scan":
@@ -3328,11 +3424,16 @@ class BonjohrHandler(BaseHTTPRequestHandler):
 
         elif path == "/api/network/dns":
             preset = str(body.get("preset", ""))
-            if preset not in ("cloudflare", "google", "auto"):
+            if preset not in ("cloudflare", "google", "quad9", "opendns", "auto"):
                 self.send_json({"error": "Invalid DNS preset."}, status=400)
                 return
             job_id = create_job(f"Switch DNS ({preset.capitalize()})", f"nmcli con mod ipv4.dns ({preset})")
             threading.Thread(target=execute_dns_switch_job, args=(job_id, preset), daemon=True).start()
+            self.send_json({"job_id": job_id})
+
+        elif path == "/api/network/dns-benchmark":
+            job_id = create_job("Benchmark & Apply Fastest DNS", "ping 1.1.1.1 / 8.8.8.8 / 9.9.9.9 / 208.67.222.222")
+            threading.Thread(target=execute_dns_benchmark_job, args=(job_id,), daemon=True).start()
             self.send_json({"job_id": job_id})
 
         elif path == "/api/network/optimize":
@@ -3398,6 +3499,7 @@ def main() -> None:
 
     # Auto-connect Discord RPC on startup if user enabled it
     threading.Thread(target=lambda: _discord_rpc.set_view("Overview"), daemon=True).start()
+    threading.Thread(target=lambda: (time.sleep(8), _app_settings.maybe_trigger_auto_clean()), daemon=True).start()
 
     server = ThreadingHTTPServer(("127.0.0.1", args.port), BonjohrHandler)
     port = server.server_address[1]

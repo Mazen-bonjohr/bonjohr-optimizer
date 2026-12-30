@@ -23,6 +23,7 @@ const DEFAULT_SETTINGS = {
   showProcs: true,
   snow: false,
   winStyle: "default",
+  glassOpacity: 85,
 };
 
 function loadSettings() {
@@ -151,6 +152,12 @@ function applySettings() {
   if (snowChk) snowChk.checked = Boolean(settings.snow);
   const winStyleSel = document.getElementById("setWinStyle");
   if (winStyleSel) winStyleSel.value = settings.winStyle || "default";
+  const glass = Math.max(55, Math.min(100, Number(settings.glassOpacity ?? 85)));
+  document.documentElement.style.setProperty("--card-alpha", (glass / 100).toFixed(2));
+  const glassInput = document.getElementById("setGlassOpacity");
+  if (glassInput) glassInput.value = String(glass);
+  const glassVal = document.getElementById("setGlassOpacityVal");
+  if (glassVal) glassVal.textContent = `${glass}%`;
   updateSnowEffect(Boolean(settings.snow));
 
   // Update theme colors on gauges
@@ -1321,6 +1328,11 @@ document.getElementById("setWinStyle")?.addEventListener("change", (e) => {
   saveSettings();
   applySettings();
 });
+document.getElementById("setGlassOpacity")?.addEventListener("input", (e) => {
+  settings.glassOpacity = Number(e.target.value) || 85;
+  saveSettings();
+  applySettings();
+});
 
 // Lightweight optional snowfall effect (zero CPU when disabled or hidden)
 let _snowRaf = 0;
@@ -1447,6 +1459,7 @@ async function loadStartupApps() {
             <div class="startup-title">
               ${escapeHtml(item.name)}
               ${item.is_self ? `<span class="chip emerald-chip">This app</span>` : ""}
+              ${item.impact ? `<span class="chip impact-chip ${item.impact.toLowerCase()}">${escapeHtml(item.impact)} impact</span>` : ""}
               <span class="chip">${item.enabled ? "Enabled" : "Disabled"}</span>
             </div>
             ${item.comment ? `<div class="startup-desc">${escapeHtml(item.comment)}</div>` : ""}
@@ -1656,10 +1669,8 @@ function applyPlatformMeta(meta) {
   if (t1 && meta.apps_tab_1) t1.innerHTML = `${escapeHtml(meta.apps_tab_1)} <span id="countFlatpak">${escapeHtml(c1)}</span>`;
   if (t2 && meta.apps_tab_2) t2.innerHTML = `${escapeHtml(meta.apps_tab_2)} <span id="countBrew">${escapeHtml(c2)}</span>`;
 
-  // Startup Apps
+  // Startup Apps (Add App now supported on both Windows and Linux!)
   setText("#view-startup .card-head .hint", meta.startup_sub);
-  const addBtn = document.getElementById("btnOpenAddStartup");
-  if (addBtn) addBtn.classList.add("hidden");
 
   // Tweaks & Health
   const twCards = document.querySelectorAll("#view-tweaks > .card, #view-tweaks > .grid-2 > .card");
@@ -1714,6 +1725,10 @@ async function loadAppSettings() {
     if (trayChk) trayChk.checked = Boolean(s.close_to_tray);
     document.getElementById("setAutoRamTrim").checked = Boolean(s.auto_ram_trim);
     document.getElementById("setAutoRamThreshold").value = String(s.auto_ram_threshold || 85);
+    const acChk = document.getElementById("setAutoClean");
+    if (acChk) acChk.checked = Boolean(s.auto_clean_enabled);
+    const acInt = document.getElementById("setAutoCleanInterval");
+    if (acInt) acInt.value = String(s.auto_clean_interval_hours || 168);
     document.getElementById("setUpdateUrl").value = s.update_url || "";
     const ghChip = document.getElementById("githubStatusChip");
     if (ghChip) {
@@ -1769,6 +1784,42 @@ document.getElementById("setAutoRamTrim").addEventListener("change", () => {
   saveAutoRamSettings();
   const enabled = document.getElementById("setAutoRamTrim").checked;
   toast(`Auto RAM Trim ${enabled ? "enabled" : "disabled"}.`, "ok");
+});
+
+async function saveAutoCleanSettings() {
+  const enabled = Boolean(document.getElementById("setAutoClean")?.checked);
+  const hours = Number(document.getElementById("setAutoCleanInterval")?.value) || 168;
+  try {
+    await api("/api/settings/app", {
+      method: "POST",
+      body: JSON.stringify({ auto_clean_enabled: enabled, auto_clean_interval_hours: hours }),
+    });
+    toast(enabled ? `Scheduled Auto-Clean (${hours === 24 ? "Daily" : "Weekly"}) enabled.` : "Scheduled Auto-Clean disabled.", "ok");
+  } catch (err) {
+    toast(`Failed to save Auto-Clean: ${err.message}`, "err");
+  }
+}
+
+document.getElementById("setAutoClean")?.addEventListener("change", saveAutoCleanSettings);
+document.getElementById("setAutoCleanInterval")?.addEventListener("change", saveAutoCleanSettings);
+
+document.getElementById("btnExportSnapshot")?.addEventListener("click", async () => {
+  try {
+    const snap = await api("/api/health/export");
+    const blob = new Blob([JSON.stringify(snap, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const day = new Date().toISOString().slice(0, 10);
+    a.href = url;
+    a.download = `bonjohr-snapshot-${day}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    toast("Health & apps snapshot exported!", "ok");
+  } catch (err) {
+    toast(`Export failed: ${err.message}`, "err");
+  }
 });
 
 document.getElementById("setAutoRamThreshold").addEventListener("input", (e) => {
@@ -1896,13 +1947,27 @@ async function loadDnsStatus() {
     if (chip) chip.textContent = d.dns_servers?.length ? `DNS: ${d.dns_servers.join(", ")}` : `DNS: Auto (${d.connection})`;
     const cf = document.getElementById("dnsCfPing");
     const gg = document.getElementById("dnsGgPing");
-    if (cf) cf.textContent = d.cloudflare_ms !== null ? `Ping: ${d.cloudflare_ms} ms` : "Timeout";
-    if (gg) gg.textContent = d.google_ms !== null ? `Ping: ${d.google_ms} ms` : "Timeout";
+    const q9 = document.getElementById("dnsQ9Ping");
+    const od = document.getElementById("dnsOdPing");
+    const fmt = (ms) => (ms !== null && ms !== undefined ? `Ping: ${ms} ms` : "Timeout");
+    if (cf) cf.textContent = fmt(d.cloudflare_ms);
+    if (gg) gg.textContent = fmt(d.google_ms);
+    if (q9) q9.textContent = fmt(d.quad9_ms);
+    if (od) od.textContent = fmt(d.opendns_ms);
     document.querySelectorAll("[data-dns-preset]").forEach((b) =>
       b.classList.toggle("active", b.dataset.dnsPreset === d.preset)
     );
   } catch {}
 }
+
+document.getElementById("btnBenchmarkDns")?.addEventListener("click", async () => {
+  try {
+    const res = await api("/api/network/dns-benchmark", { method: "POST", body: "{}" });
+    pollJob(res.job_id, () => loadDnsStatus());
+  } catch (err) {
+    toast(err.message, "err");
+  }
+});
 
 document.getElementById("btnOptimizeInternet").addEventListener("click", async () => {
   try {
