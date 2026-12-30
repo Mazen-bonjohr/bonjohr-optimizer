@@ -33,16 +33,16 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = (BASE_DIR / "web").resolve()
 AUTH_TOKEN = secrets.token_urlsafe(24)
 
-APP_VERSION = "1.4.0"
-APP_VERSION_LABEL = "v1.4"
+APP_VERSION = "1.5.0"
+APP_VERSION_LABEL = "v1.5"
 APP_CHANGELOG = [
-    "Added per-app App Update table (update individual Flatpak, Homebrew, Bazzite OS, or Winget/Choco apps)",
-    "Merged Temp Cleanup into Storage & Tools with Select All for Downloads/Duplicates (keeps Originals) and Orphans",
-    "Added native frameless WebView2 Windows launcher (Bonjohr Optimizer.exe) with embedded icon, single-instance guard & System Tray",
-    "Replaced PowerShell process/trim/kill polling on Windows with fast native Win32 APIs + Standby RAM & Pagefile telemetry",
-    "Fixed Secure Boot detection on Windows (Registry lookup, no Admin needed), Ultimate Performance plan switching, and combined Windows Temp (%TEMP% + Temp + Prefetch)",
-    "Removed confirmation popups for instant actions and upgraded Deep Uninstall (Revo Mode) with HKLM/WOW6432Node & InstallLocation scanning",
-    "Redesigned UI with Windows 11 typography, theme-aware accents, thin scrollbars, and fixed-layout tables",
+    "Added DNS & Ping Benchmark (Cloudflare, Google, Quad9, OpenDNS) with one-click Benchmark Fastest",
+    "Added Scheduled Auto-Clean (Daily / Weekly background temp cleanup)",
+    "Added Startup Impact badges (High / Medium / Low) and Windows + Add App startup picker",
+    "Added Health & Apps Backup Snapshot export (JSON)",
+    "Added optional Christmas & Snowfall, Ramadan Gold, Midnight OLED, and Matrix themes + Glass Opacity slider",
+    "Added optional macOS traffic-lights window buttons (minimalist mode) and persistent Ignore/Restore in App Update",
+    "Hardened Windows storage delete, pruned finished background jobs, and added Restart as Admin, Overview sparklines & update badge",
 ]
 
 APP_CFG_PATH = HOME / ".config" / "bonjohr-optimizer" / "settings.json"
