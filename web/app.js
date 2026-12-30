@@ -39,8 +39,16 @@ let settings = loadSettings();
 let statsTimer = null;
 let lastStats = null;
 
+let _uiSaveTimer = null;
 function saveSettings() {
   localStorage.setItem("bonjohr_settings", JSON.stringify(settings));
+  if (_uiSaveTimer) clearTimeout(_uiSaveTimer);
+  _uiSaveTimer = setTimeout(() => {
+    api("/api/settings/app", {
+      method: "POST",
+      body: JSON.stringify({ ui_settings: settings }),
+    }).catch(() => {});
+  }, 150);
 }
 
 function buildCarGaugeSvg(idPrefix, colorHex) {
@@ -589,7 +597,12 @@ function loadIgnoredUpdates() {
 let ignoredUpdateIds = loadIgnoredUpdates();
 
 function saveIgnoredUpdates() {
-  localStorage.setItem("bonjohr_ignored_updates", JSON.stringify([...ignoredUpdateIds]));
+  const arr = [...ignoredUpdateIds];
+  localStorage.setItem("bonjohr_ignored_updates", JSON.stringify(arr));
+  api("/api/settings/app", {
+    method: "POST",
+    body: JSON.stringify({ ignored_updates: arr }),
+  }).catch(() => {});
 }
 
 function getVisibleUpdates() {
@@ -1722,6 +1735,24 @@ async function loadAppSettings() {
   try {
     const s = await api("/api/settings/app");
     if (s.platform_meta) applyPlatformMeta(s.platform_meta);
+    if (s.ui_settings && typeof s.ui_settings === "object" && Object.keys(s.ui_settings).length) {
+      settings = { ...DEFAULT_SETTINGS, ...s.ui_settings };
+      localStorage.setItem("bonjohr_settings", JSON.stringify(settings));
+      applySettings();
+    }
+    if (Array.isArray(s.ignored_updates)) {
+      ignoredUpdateIds = new Set(s.ignored_updates.map(String));
+      localStorage.setItem("bonjohr_ignored_updates", JSON.stringify([...ignoredUpdateIds]));
+      if (availableUpdates.length > 0) {
+        syncUpdatesCounters();
+      } else {
+        const ignBtn = document.getElementById("btnToggleIgnoredUpdates");
+        if (ignBtn) {
+          ignBtn.classList.toggle("hidden", ignoredUpdateIds.size === 0);
+          ignBtn.textContent = `Ignored (${ignoredUpdateIds.size})`;
+        }
+      }
+    }
     const verLabel = s.app_version_label || "v1.2";
     document.getElementById("brandVersion").textContent = verLabel;
     document.getElementById("appVersionBadge").textContent = verLabel;

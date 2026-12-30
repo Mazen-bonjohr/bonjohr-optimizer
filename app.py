@@ -2187,6 +2187,8 @@ class AppSettings:
             "last_auto_clean_ts": 0.0,
             "close_to_tray": False,
             "update_url": "",
+            "ui_settings": {},
+            "ignored_updates": [],
         }
         try:
             if APP_CFG_PATH.exists():
@@ -2203,6 +2205,10 @@ class AppSettings:
                     defaults["close_to_tray"] = bool(raw.get("close_to_tray", False))
                     url = str(raw.get("update_url", "")).strip()
                     defaults["update_url"] = url[:300]
+                    if isinstance(raw.get("ui_settings"), dict):
+                        defaults["ui_settings"] = raw["ui_settings"]
+                    if isinstance(raw.get("ignored_updates"), list):
+                        defaults["ignored_updates"] = [str(x) for x in raw["ignored_updates"][:500]]
         except Exception:
             pass
         return defaults
@@ -2256,6 +2262,10 @@ class AppSettings:
                     pass
             if "update_url" in body:
                 self._config["update_url"] = _normalize_update_url(body["update_url"])
+            if "ui_settings" in body and isinstance(body["ui_settings"], dict):
+                self._config["ui_settings"] = body["ui_settings"]
+            if "ignored_updates" in body and isinstance(body["ignored_updates"], list):
+                self._config["ignored_updates"] = [str(x) for x in body["ignored_updates"][:500]]
             self._save()
         return self.get()
 
