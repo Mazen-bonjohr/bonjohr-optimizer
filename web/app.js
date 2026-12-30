@@ -370,8 +370,8 @@ function renderOverviewProcs(s) {
       (p) => `<tr>
         <td><strong>${escapeHtml(p.name)}</strong>${p.proc_count > 1 ? ` <span class="muted" style="font-size:11px">(${p.proc_count})</span>` : ""}</td>
         <td class="mono">${Number(p.cpu_pct || 0).toFixed(1)}%</td>
-        <td class="mono">${Number(p.rss_mb || 0).toFixed(1)} MB <span class="muted">(${Number(p.mem_pct || 0).toFixed(1)}%)</span></td>
         <td class="mono">${p.gpu_pct > 0 ? `<span class="gpu-tag">${p.gpu_pct}%</span>` : "—"}</td>
+        <td class="mono">${Number(p.rss_mb || 0).toFixed(1)} MB</td>
         <td class="mono">${p.vram_mb > 0 ? `${p.vram_mb} MB` : "—"}</td>
       </tr>`
     )
@@ -696,8 +696,8 @@ function renderTaskManager() {
         <td class="mono">${firstCell}</td>
         <td><strong>${escapeHtml(p.name)}</strong></td>
         <td class="mono"><span class="cell-meter"><span class="cell-bar cpu"><i style="width:${cpuW.toFixed(0)}%"></i></span>${Number(p.cpu_pct || 0).toFixed(1)}%</span></td>
-        <td class="mono">${Number(p.rss_mb || 0).toFixed(1)} MB</td>
         <td class="mono">${p.gpu_pct > 0 ? `<span class="cell-meter"><span class="cell-bar gpu"><i style="width:${gpuW.toFixed(0)}%"></i></span>${p.gpu_pct}%</span>` : "—"}</td>
+        <td class="mono">${Number(p.rss_mb || 0).toFixed(1)} MB</td>
         <td class="mono">${p.vram_mb > 0 ? `<span class="gpu-tag">${p.vram_mb} MB</span>` : "—"}</td>
         <td class="muted" style="font-size:11.5px">${escapeHtml(typeLabel)}</td>
         <td style="text-align:right">${actionCell}</td>
