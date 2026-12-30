@@ -40,15 +40,16 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = (BASE_DIR / "web").resolve()
 AUTH_TOKEN = secrets.token_urlsafe(24)
 
-APP_VERSION = "1.3.0"
-APP_VERSION_LABEL = "v1.3"
+APP_VERSION = "1.4.0"
+APP_VERSION_LABEL = "v1.4"
 APP_CHANGELOG = [
-    "Added One-Click Game Mode Boost (Gaming profile, RAM trim, DNS flush, optional background app close)",
-    "Added Optimize Internet & DNS Switcher (Cloudflare 1.1.1.1, Google 8.8.8.8, Auto + quick latency check)",
-    "Added Storage Analyzer (largest folders/files, Downloads installers, SHA-256 duplicate finder, Orphan leftovers)",
-    "Added One-Click GitHub Update Now button (git pull + automatic relaunch)",
-    "Added Close to System Tray option",
-    "Added Bonjohr profile safety warning when deep-removing Google Chrome",
+    "Added per-app App Update table (update individual Winget/Chocolatey apps on Windows, or Flatpak/Homebrew/Bazzite OS on Linux)",
+    "Merged Temp Cleanup into Storage & Tools with Select All for Downloads/Duplicates (keeps Originals) and Orphans",
+    "Added native frameless WebView2 Windows launcher (Bonjohr Optimizer.exe) with embedded icon, single-instance guard & System Tray",
+    "Replaced PowerShell process/trim/kill polling on Windows with fast native Win32 APIs + Standby RAM & Pagefile telemetry",
+    "Fixed Secure Boot detection (Registry lookup, no Admin needed), Ultimate Performance plan switching, and combined Windows Temp (%TEMP% + Temp + Prefetch)",
+    "Removed confirmation popups for instant actions and upgraded Deep Uninstall (Revo Mode) with HKLM/WOW6432Node & InstallLocation scanning",
+    "Redesigned UI with Windows 11 typography, theme-aware accents, thin scrollbars, and fixed-layout tables",
 ]
 
 LOCALAPPDATA = Path(os.environ.get("LOCALAPPDATA") or (HOME / "AppData" / "Local"))
