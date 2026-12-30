@@ -576,13 +576,13 @@ async function checkUpdates() {
 async function loadTweaks() {
   try {
     const t = await api("/api/tweaks");
-    document.getElementById("tweaksActiveProfile").textContent = `Active: ${t.active_profile}`;
+    const activeMatch = (t.profiles || []).find((p) => p.id === t.active_profile);
+    document.getElementById("tweaksActiveProfile").textContent = `Active: ${activeMatch ? activeMatch.name : t.active_profile}`;
     document.getElementById("profileGrid").innerHTML = t.profiles
       .map(
         (p) => `<button class="profile-card ${t.active_profile === p.id ? "active" : ""}" data-profile="${p.id}">
           <strong>${escapeHtml(p.name)}</strong>
           <span>${escapeHtml(p.desc)}</span>
-          <code>${escapeHtml(p.id)}</code>
         </button>`
       )
       .join("");
