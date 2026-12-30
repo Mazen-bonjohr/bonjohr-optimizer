@@ -2135,6 +2135,9 @@ def _normalize_update_url(raw_url: str) -> str:
         return ""
     if re.fullmatch(r"[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+", url):
         return f"https://api.github.com/repos/{url}/releases/latest"
+    m_gh = re.match(r"^https://github\.com/([A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+?)(?:\.git)?/?$", url)
+    if m_gh:
+        return f"https://api.github.com/repos/{m_gh.group(1)}/releases/latest"
     if not url.startswith("https://"):
         raise ValueError("Enter a GitHub repo (owner/repo) or an https:// URL.")
     return url
@@ -2269,27 +2272,37 @@ class AppSettings:
         if not url:
             base["message"] = f"Bonjohr Optimizer {APP_VERSION_LABEL} is up to date (local build)."
             return base
-        if not url.startswith("https://"):
-            base["message"] = "Invalid update URL (must use HTTPS)."
+        try:
+            url = _normalize_update_url(url)
+        except ValueError as exc:
+            base["message"] = str(exc)
             return base
+        base["update_url"] = url
         gh_match = re.match(r"^https://api\.github\.com/repos/([A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+)/releases/latest/?$", url)
         # Prefer git ls-remote when inside a git clone (works for private repos & tags without Releases)
         if gh_match and (BASE_DIR / ".git").exists() and shutil.which("git"):
             git_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
-            rc_tags, out_tags, _ = run_cmd(["git", "-C", str(BASE_DIR), "ls-remote", "--tags", "--refs", "origin"], timeout=10, env=git_env)
-            rc_head, out_head, _ = run_cmd(["git", "-C", str(BASE_DIR), "ls-remote", "origin", "HEAD"], timeout=10, env=git_env)
+            rc_ls, out_ls, err_ls = run_cmd(
+                ["git", "-C", str(BASE_DIR), "ls-remote", "origin", "HEAD", "refs/tags/*"],
+                timeout=15,
+                env=git_env,
+            )
             rc_loc, out_loc, _ = run_cmd(["git", "-C", str(BASE_DIR), "rev-parse", "HEAD"], timeout=4)
-            if rc_head == 0 and out_head:
-                remote_sha = out_head.split()[0].strip()
+            if rc_ls == 0 and out_ls:
+                remote_sha = ""
                 local_sha = out_loc.strip() if rc_loc == 0 else ""
                 tags: list[str] = []
-                if rc_tags == 0 and out_tags:
-                    for line in out_tags.splitlines():
-                        parts = line.split("\t")
-                        if len(parts) == 2 and parts[1].startswith("refs/tags/"):
-                            tag = parts[1][len("refs/tags/"):].strip()
-                            if re.search(r"\d", tag):
-                                tags.append(tag)
+                for line in out_ls.splitlines():
+                    parts = line.split("\t")
+                    if len(parts) != 2:
+                        continue
+                    sha, ref = parts[0].strip(), parts[1].strip()
+                    if ref == "HEAD":
+                        remote_sha = sha
+                    elif ref.startswith("refs/tags/") and not ref.endswith("^{}"):
+                        tag = ref[len("refs/tags/"):].strip()
+                        if re.search(r"\d", tag):
+                            tags.append(tag)
                 if tags:
                     tags.sort(key=_parse_version_tuple, reverse=True)
                     best = tags[0]
@@ -2305,6 +2318,9 @@ class AppSettings:
                     base["message"] = f"New update available on GitHub ({remote_sha[:7]}). Click Update Now."
                     return base
                 base["message"] = f"You are on the latest version ({APP_VERSION_LABEL})."
+                return base
+            if "Could not connect" in (err_ls or "") or rc_ls == 124:
+                base["message"] = "Could not reach GitHub right now — check your connection and try again."
                 return base
         try:
             data = None
