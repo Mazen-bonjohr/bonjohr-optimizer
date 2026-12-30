@@ -22,6 +22,7 @@ const DEFAULT_SETTINGS = {
   showQuick: true,
   showProcs: true,
   snow: false,
+  winStyle: "default",
 };
 
 function loadSettings() {
@@ -122,6 +123,7 @@ function fmtTemp(tempC) {
 function applySettings() {
   document.body.dataset.meter = settings.meterStyle;
   document.body.dataset.theme = settings.theme;
+  document.body.dataset.winStyle = settings.winStyle || "default";
   document.body.classList.toggle("compact", Boolean(settings.compact));
 
   const quickCard = document.getElementById("quickActionsCard");
@@ -147,6 +149,8 @@ function applySettings() {
   if (prChk) prChk.checked = Boolean(settings.showProcs);
   const snowChk = document.getElementById("setSnow");
   if (snowChk) snowChk.checked = Boolean(settings.snow);
+  const winStyleSel = document.getElementById("setWinStyle");
+  if (winStyleSel) winStyleSel.value = settings.winStyle || "default";
   updateSnowEffect(Boolean(settings.snow));
 
   // Update theme colors on gauges
@@ -1214,6 +1218,11 @@ document.querySelectorAll("[data-set-theme]").forEach((btn) =>
 );
 document.getElementById("setSnow").addEventListener("change", (e) => {
   settings.snow = e.target.checked;
+  saveSettings();
+  applySettings();
+});
+document.getElementById("setWinStyle")?.addEventListener("change", (e) => {
+  settings.winStyle = e.target.value;
   saveSettings();
   applySettings();
 });
