@@ -2980,7 +2980,9 @@ def _get_storage_health_uncached() -> dict[str, Any]:
                 temp_c = int(d["temp_c"]) if isinstance(d.get("temp_c"), (int, float)) else None
                 power_hours = int(d["power_hours"]) if isinstance(d.get("power_hours"), (int, float)) else None
                 read_err = int(d["read_err"]) if isinstance(d.get("read_err"), (int, float)) else None
-                # Prefer true SMART data from smartctl (CrystalDiskInfo / Sentinel style)
+                tbw_gb: float | None = None
+                perf_pct: int = 100 if str(d.get("health") or "").lower() == "healthy" else 70
+                # Prefer true SMART data from smartctl (Hard Disk Sentinel style)
                 dev_id = str(d.get("dev") or "")
                 if smartctl_exe and is_admin and dev_id.isdigit():
                     rc_s, s_out, _ = run_cmd([smartctl_exe, "-j", "-H", "-A", f"/dev/pd{dev_id}"], timeout=8)
@@ -2992,10 +2994,17 @@ def _get_storage_health_uncached() -> dict[str, Any]:
                             if sd.get("power_on_time", {}).get("hours"):
                                 power_hours = int(sd["power_on_time"]["hours"])
                             nvme_log = sd.get("nvme_smart_health_information_log") or {}
+                            if "data_units_written" in nvme_log:
+                                tbw_gb = round((int(nvme_log["data_units_written"]) * 512000) / (1024 ** 3), 1)
                             if "percentage_used" in nvme_log:
                                 life_pct = max(0, min(100, 100 - int(nvme_log["percentage_used"])))
                                 source = "smartctl"
-                            else:
+                            if "media_errors" in nvme_log:
+                                me = int(nvme_log["media_errors"])
+                                read_err = me
+                                if me > 0:
+                                    perf_pct = max(10, perf_pct - min(60, me * 10))
+                            if life_pct is None:
                                 table = sd.get("ata_smart_attributes", {}).get("table") or []
                                 # SATA SSD remaining life attributes
                                 if media.upper() != "HDD":
@@ -3004,10 +3013,7 @@ def _get_storage_health_uncached() -> dict[str, Any]:
                                             val = int(attr["value"])
                                             if attr.get("id") == 202 and isinstance(attr.get("raw", {}).get("value"), int):
                                                 rv = int(attr["raw"]["value"])
-                                                if 0 <= rv <= 100:
-                                                    life_pct = max(0, min(100, 100 - rv))
-                                                else:
-                                                    life_pct = max(0, min(100, val))
+                                                life_pct = max(0, min(100, 100 - rv)) if 0 <= rv <= 100 else max(0, min(100, val))
                                             else:
                                                 life_pct = max(0, min(100, val))
                                             source = "smartctl"
@@ -3020,6 +3026,7 @@ def _get_storage_health_uncached() -> dict[str, Any]:
                                             rv = int((attr.get("raw") or {}).get("value") or 0)
                                             bad += max(0, rv)
                                     life_pct = max(0, 100 - min(100, bad * 5))
+                                    perf_pct = max(20, 100 - min(80, bad * 4))
                                     source = "smartctl"
                                     if read_err is None:
                                         read_err = bad
@@ -3037,8 +3044,10 @@ def _get_storage_health_uncached() -> dict[str, Any]:
                     "size_gb": int(d.get("size_gb") or 0),
                     "temp_c": temp_c,
                     "life_pct": life_pct,
+                    "perf_pct": perf_pct,
                     "power_hours": power_hours,
                     "read_err": read_err,
+                    "tbw_gb": tbw_gb,
                     "source": source,
                 })
         except Exception:

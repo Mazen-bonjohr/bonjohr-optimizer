@@ -2744,38 +2744,57 @@ async function loadDiskHealth() {
         const ok = String(d.health || "").toLowerCase() === "healthy";
         const isHdd = String(d.media || "").toUpperCase() === "HDD";
         const pct = typeof d.life_pct === "number" ? d.life_pct : null;
-        const barColor = pct === null ? "#64748b" : (pct >= 80 ? "#10b981" : pct >= 50 ? "#f59e0b" : "#fb7185");
-        const barHtml = pct !== null
-          ? `<div style="margin:2px 0 4px">
-               <div style="display:flex;justify-content:space-between;font-size:11.5px;margin-bottom:4px">
-                 <span class="muted">${isHdd ? "Disk Health" : "Health"}</span>
-                 <strong style="color:${barColor};font-family:var(--mono)">${pct}%</strong>
-               </div>
-               <div class="progress"><div class="progress-bar" style="width:${pct}%;background:${barColor}"></div></div>
-             </div>`
-          : "";
-        const lifeHtml = pct !== null
-          ? `<div class="kv"><span>${isHdd ? "Health Score" : "SSD Life Left"}</span><strong style="color:${barColor}">${pct}%</strong></div>`
-          : isHdd
-            ? `<div class="kv"><span>Power-On Hours</span><strong>${d.power_hours !== null && d.power_hours !== undefined ? `${d.power_hours}h` : (data.is_admin ? "N/A" : "Admin needed")}</strong></div>`
-            : `<div class="kv"><span>Health</span><strong class="muted">${data.is_admin ? (data.has_smartctl ? "N/A" : "Need smartctl") : "Admin needed"}</strong></div>`;
-        const tempHtml = d.temp_c !== null
-          ? `<div class="kv"><span>Temperature</span><strong>${d.temp_c}°C</strong></div>`
-          : `<div class="kv"><span>Temperature</span><strong class="muted">${data.is_admin ? "N/A" : "Admin needed"}</strong></div>`;
-        const hoursHtml = !isHdd && d.power_hours !== null && d.power_hours !== undefined
-          ? `<div class="kv"><span>Power-On Hours</span><strong>${d.power_hours}h</strong></div>`
-          : "";
-        const errHtml = d.read_err !== null && d.read_err !== undefined
-          ? `<div class="kv"><span>${isHdd ? "Bad Sectors" : "Read Errors"}</span><strong style="color:${d.read_err === 0 ? "#10b981" : "#fb7185"}">${d.read_err}</strong></div>`
-          : "";
-        return `<div class="action-card" style="background:rgba(9,14,26,0.58);border:1px solid var(--border);border-radius:12px;padding:15px;gap:10px">
-          <div class="card-head compact" style="margin-bottom:0">
-            <h3 style="margin:0;font-size:14px">${escapeHtml(d.name)}</h3>
-            <span class="chip ${ok ? "emerald-chip" : "impact-chip high"}">${escapeHtml(d.health)}</span>
+        const perfPct = typeof d.perf_pct === "number" ? d.perf_pct : (ok ? 100 : 70);
+        const hColor = pct === null ? "#64748b" : (pct >= 80 ? "#10b981" : pct >= 50 ? "#f59e0b" : "#fb7185");
+        const tColor = d.temp_c === null ? "#94a3b8" : (d.temp_c >= 55 ? "#fb7185" : d.temp_c >= 45 ? "#f59e0b" : "#22d3ee");
+        const fmtHours = (h) => {
+          if (h === null || h === undefined) return data.is_admin ? "N/A" : "Admin needed";
+          const days = Math.floor(h / 24);
+          const rem = h % 24;
+          return days > 0 ? `${days}d ${rem}h` : `${rem}h`;
+        };
+        const statusText = !ok
+          ? "Warning: drive reported an issue — back up important data."
+          : (d.read_err > 0
+              ? `Found ${d.read_err} problematic sector(s)/error(s). Monitor closely.`
+              : (pct !== null && pct < 80
+                  ? `Drive wear detected (${pct}% remaining). Back up periodically.`
+                  : "Status is PERFECT. No problematic or weak sectors found."));
+        const fmtTbw = (gb) => {
+          if (gb === null || gb === undefined) return null;
+          return gb >= 1024 ? `${(gb / 1024).toFixed(2)} TB` : `${gb.toFixed(0)} GB`;
+        };
+        const tbwStr = fmtTbw(d.tbw_gb);
+        return `<div class="action-card" style="background:rgba(9,14,26,0.62);border:1px solid var(--border);border-radius:14px;padding:16px;gap:11px">
+          <div class="card-head compact" style="margin-bottom:0;align-items:flex-start">
+            <div>
+              <h3 style="margin:0;font-size:14.5px">${escapeHtml(d.name)}</h3>
+              <div class="muted" style="font-size:11.5px;margin-top:2px">${escapeHtml([d.media, d.bus, d.size_gb ? `${d.size_gb} GB` : "", d.source === "smartctl" ? "SMART" : ""].filter(Boolean).join(" · "))}</div>
+            </div>
+            <span class="chip" style="color:${tColor};border-color:${tColor}55;background:${tColor}18;font-family:var(--mono);font-weight:700">${d.temp_c !== null ? `${d.temp_c}°C` : "—"}</span>
           </div>
-          <div class="muted" style="font-size:12px">${escapeHtml([d.media, d.bus, d.size_gb ? `${d.size_gb} GB` : ""].filter(Boolean).join(" · "))}</div>
-          ${barHtml}
-          <div class="kv-grid">${lifeHtml}${tempHtml}${hoursHtml}${errHtml}</div>
+          <div style="display:flex;flex-direction:column;gap:8px">
+            <div>
+              <div style="display:flex;justify-content:space-between;font-size:11.5px;margin-bottom:4px">
+                <span class="muted">Health</span>
+                <strong style="color:${hColor};font-family:var(--mono)">${pct !== null ? `${pct}%` : (ok ? "Healthy" : escapeHtml(d.health))}</strong>
+              </div>
+              <div class="progress" style="height:8px"><div class="progress-bar" style="width:${pct !== null ? pct : (ok ? 100 : 40)}%;background:${hColor}"></div></div>
+            </div>
+            <div>
+              <div style="display:flex;justify-content:space-between;font-size:11.5px;margin-bottom:4px">
+                <span class="muted">Performance</span>
+                <strong style="color:#22d3ee;font-family:var(--mono)">${perfPct}%</strong>
+              </div>
+              <div class="progress" style="height:8px"><div class="progress-bar" style="width:${perfPct}%;background:linear-gradient(90deg,#06b6d4,#22d3ee)"></div></div>
+            </div>
+          </div>
+          <div class="kv-grid">
+            <div class="kv"><span>Power-On Time</span><strong>${fmtHours(d.power_hours)}</strong></div>
+            <div class="kv"><span>${isHdd ? "Bad Sectors" : "Media Errors"}</span><strong style="color:${(d.read_err || 0) === 0 ? "#10b981" : "#fb7185"}">${d.read_err !== null && d.read_err !== undefined ? d.read_err : (data.is_admin ? "0" : "Admin")}</strong></div>
+            ${tbwStr ? `<div class="kv" style="grid-column:1 / -1"><span>Total Written (TBW)</span><strong>${tbwStr}</strong></div>` : ""}
+          </div>
+          <p class="hint no-margin" style="font-size:11.5px;color:${ok && !(d.read_err > 0) ? "#94a3b8" : "#fcd34d"}">${escapeHtml(statusText)}</p>
         </div>`;
       })
       .join("");
