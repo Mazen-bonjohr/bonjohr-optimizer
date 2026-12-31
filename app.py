@@ -2661,6 +2661,71 @@ def _run_ping_series(host: str, count: int = 10) -> dict[str, Any]:
     }
 
 
+def _get_storage_health_uncached() -> dict[str, Any]:
+    drives: list[dict[str, Any]] = []
+    rc, out, _ = run_cmd(["lsblk", "-J", "-d", "-o", "NAME,MODEL,SIZE,ROTA,TRAN"], timeout=6)
+    if rc == 0 and out:
+        try:
+            data = json.loads(out)
+            for dev in data.get("blockdevices", []):
+                name = dev.get("name", "")
+                if name.startswith("loop") or name.startswith("zram"):
+                    continue
+                size_s = str(dev.get("size") or "")
+                size_m = re.match(r"([0-9.]+)\s*([GMTP]?)", size_s.upper())
+                size_gb = 0
+                if size_m:
+                    val = float(size_m.group(1))
+                    unit = size_m.group(2)
+                    size_gb = int(val * 1024) if unit == "T" else (int(val) if unit == "G" else 0)
+                rota = bool(dev.get("rota"))
+                tran = str(dev.get("tran") or "").upper()
+                media = "HDD" if rota else ("NVMe" if tran == "NVME" else "SSD")
+                health = "Healthy"
+                temp_c = None
+                life_pct = None
+                if shutil.which("smartctl"):
+                    rc2, s_out, _ = run_cmd(["smartctl", "-H", "-A", f"/dev/{name}"], timeout=6)
+                    if "FAILED" in (s_out or "").upper():
+                        health = "Unhealthy"
+                    tm = re.search(r"Temperature(?:_Celsius)?\s+.*?(\d+)\s*(?:Celsius|$)", s_out or "", re.IGNORECASE)
+                    if tm:
+                        temp_c = int(tm.group(1))
+                    wm = re.search(r"Percentage Used:\s*(\d+)%", s_out or "", re.IGNORECASE)
+                    if wm:
+                        life_pct = max(0, min(100, 100 - int(wm.group(1))))
+                drives.append({
+                    "name": str(dev.get("model") or f"/dev/{name}").strip(),
+                    "bus": tran or "SATA",
+                    "media": media,
+                    "health": health,
+                    "size_gb": size_gb,
+                    "temp_c": temp_c,
+                    "life_pct": life_pct,
+                })
+        except Exception:
+            pass
+    return {"drives": drives, "is_admin": os.geteuid() == 0 if hasattr(os, "geteuid") else False}
+
+
+def get_storage_health() -> dict[str, Any]:
+    return get_cached("storage_health", 45.0, _get_storage_health_uncached)
+
+
+def execute_network_repair_job(job_id: str) -> None:
+    append_job_log(job_id, "--- Flushing DNS cache ---")
+    run_cmd_streaming(job_id, ["resolvectl", "flush-caches"], timeout=15)
+    con = _get_active_nm_connection()
+    if con:
+        append_job_log(job_id, f"\n--- Reconnecting {con} ---")
+        run_cmd_streaming(job_id, ["nmcli", "con", "down", con], timeout=15)
+        rc = run_cmd_streaming(job_id, ["nmcli", "con", "up", con], timeout=25)
+        finish_job(job_id, "done" if rc == 0 else "error")
+    else:
+        append_job_log(job_id, "DNS flushed (no active NetworkManager connection found).")
+        finish_job(job_id, "done")
+
+
 def execute_ping_stability_job(job_id: str) -> None:
     append_job_log(job_id, "Sending 10 ping packets to 1.1.1.1 and 8.8.8.8...")
     results = {}
@@ -3232,6 +3297,8 @@ class BonjohrHandler(BaseHTTPRequestHandler):
             self.send_json(get_hardware_specs())
         elif path == "/api/storage/downloads-scan":
             self.send_json(scan_downloads_and_dupes())
+        elif path == "/api/storage/health":
+            self.send_json(get_storage_health())
         elif path == "/api/cleanup/orphans":
             items = scan_orphan_leftovers()
             self.send_json({"items": items, "total_human": format_bytes(sum(i["size_bytes"] for i in items))})
@@ -3580,6 +3647,10 @@ class BonjohrHandler(BaseHTTPRequestHandler):
         elif path == "/api/network/stability":
             job_id = create_job("Ping Stability & Packet Loss Test", "ping -c 10 1.1.1.1 & 8.8.8.8")
             threading.Thread(target=execute_ping_stability_job, args=(job_id,), daemon=True).start()
+            self.send_json({"job_id": job_id})
+        elif path == "/api/network/repair":
+            job_id = create_job("Network Reset & Repair", "flush DNS + reconnect active interface")
+            threading.Thread(target=execute_network_repair_job, args=(job_id,), daemon=True).start()
             self.send_json({"job_id": job_id})
 
         elif path == "/api/network/optimize":

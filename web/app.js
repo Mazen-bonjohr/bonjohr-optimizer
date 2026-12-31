@@ -2722,6 +2722,69 @@ async function loadDnsStatus() {
   } catch {}
 }
 
+async function loadDiskHealth() {
+  const grid = document.getElementById("diskHealthGrid");
+  const hint = document.getElementById("diskHealthHint");
+  if (!grid || !hint) return;
+  hint.textContent = "Reading SMART status…";
+  try {
+    const data = await api("/api/storage/health");
+    const drives = data.drives || [];
+    if (!drives.length) {
+      hint.textContent = "No drives found";
+      grid.innerHTML = `<div class="muted">Could not query physical drives.</div>`;
+      return;
+    }
+    const anyMissing = drives.some((d) => d.temp_c === null && d.life_pct === null);
+    hint.textContent = anyMissing && !data.is_admin
+      ? `${drives.length} drive(s) · Run as Admin for temp & SSD life %`
+      : `${drives.length} drive(s) scanned`;
+    grid.innerHTML = drives
+      .map((d) => {
+        const ok = String(d.health || "").toLowerCase() === "healthy";
+        const lifeHtml = d.life_pct !== null
+          ? `<div class="kv"><span>SSD Life Left</span><strong style="color:${d.life_pct >= 50 ? "#10b981" : d.life_pct >= 20 ? "#f59e0b" : "#fb7185"}">${d.life_pct}%</strong></div>`
+          : `<div class="kv"><span>SSD Life Left</span><strong class="muted">${data.is_admin ? "N/A" : "Admin needed"}</strong></div>`;
+        const tempHtml = d.temp_c !== null
+          ? `<div class="kv"><span>Temperature</span><strong>${d.temp_c}°C</strong></div>`
+          : `<div class="kv"><span>Temperature</span><strong class="muted">${data.is_admin ? "N/A" : "Admin needed"}</strong></div>`;
+        return `<div class="action-card" style="background:rgba(9,14,26,0.58);border:1px solid var(--border);border-radius:12px;padding:15px;gap:10px">
+          <div class="card-head compact" style="margin-bottom:0">
+            <h3 style="margin:0;font-size:14px">${escapeHtml(d.name)}</h3>
+            <span class="chip ${ok ? "emerald-chip" : "impact-chip high"}">${escapeHtml(d.health)}</span>
+          </div>
+          <div class="muted" style="font-size:12px">${escapeHtml([d.media, d.bus, d.size_gb ? `${d.size_gb} GB` : ""].filter(Boolean).join(" · "))}</div>
+          <div class="kv-grid">${lifeHtml}${tempHtml}</div>
+        </div>`;
+      })
+      .join("");
+  } catch (err) {
+    hint.textContent = "Error";
+    grid.innerHTML = `<div class="muted">Failed to read disk health: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+document.getElementById("btnRefreshDiskHealth")?.addEventListener("click", loadDiskHealth);
+
+document.getElementById("btnRepairNetwork")?.addEventListener("click", async () => {
+  const btn = document.getElementById("btnRepairNetwork");
+  btn.disabled = true;
+  btn.textContent = "Repairing…";
+  try {
+    const res = await api("/api/network/repair", { method: "POST", body: "{}" });
+    pollJob(res.job_id, (job) => {
+      btn.disabled = false;
+      btn.textContent = "Repair Network";
+      toast(job.status === "done" ? "Network reset & repair complete!" : "Network repair needed Admin — check Activity Log.", job.status === "done" ? "ok" : "err");
+      loadDnsStatus();
+    });
+  } catch (err) {
+    btn.disabled = false;
+    btn.textContent = "Repair Network";
+    toast(err.message, "err");
+  }
+});
+
 document.getElementById("btnPingStability")?.addEventListener("click", async () => {
   const btn = document.getElementById("btnPingStability");
   btn.disabled = true;
@@ -2805,6 +2868,7 @@ document.getElementById("storageTabs").addEventListener("click", (e) => {
   if (target === "cleanup" && cleanupItems.length === 0) loadCleanup();
   if (target === "downloads" && document.getElementById("dlSummaryChip").textContent === "Not scanned yet") loadDownloadsScan();
   if (target === "orphans" && document.getElementById("orphanSummaryChip").textContent === "Not scanned yet") loadOrphans();
+  if (target === "diskhealth") loadDiskHealth();
 });
 
 async function loadDownloadsScan() {

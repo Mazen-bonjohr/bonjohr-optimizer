@@ -360,6 +360,7 @@
             </div>
             <div class="btn-row">
               <span class="chip" id="dnsConnChip">DNS: —</span>
+              <button class="btn-secondary" id="btnRepairNetwork">Repair Network</button>
               <button class="btn-secondary" id="btnPingStability">Ping Stability</button>
               <button class="btn-secondary" id="btnBenchmarkDns">Benchmark Fastest</button>
               <button class="btn-primary" id="btnOptimizeInternet">Optimize Internet</button>
@@ -452,6 +453,7 @@
               <button class="tab active" data-st-tab="cleanup">Temp Cleanup</button>
               <button class="tab" data-st-tab="downloads">Duplicates</button>
               <button class="tab" data-st-tab="orphans">Orphan Leftovers</button>
+              <button class="tab" data-st-tab="diskhealth">Disk Health (SMART)</button>
             </div>
           </div>
 
@@ -495,6 +497,16 @@
             </div>
             <p class="hint no-margin" style="margin-bottom:10px">Finds leftover app data folders from apps that are no longer installed (skips Chrome &amp; Bonjohr).</p>
             <div class="picker-list st-list" id="orphanList"><div class="muted">Click "Scan Orphan Leftovers" to inspect.</div></div>
+          </div>
+
+          <div class="st-panel" id="st-diskhealth">
+            <div class="card-head compact">
+              <span class="chip" id="diskHealthHint">Checking physical drives…</span>
+              <button class="btn-secondary" id="btnRefreshDiskHealth">Refresh</button>
+            </div>
+            <div class="grid-3" id="diskHealthGrid">
+              <div class="muted">Click Refresh to read SMART disk health…</div>
+            </div>
           </div>
         </div>
       </section>

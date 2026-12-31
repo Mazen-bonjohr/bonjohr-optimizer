@@ -2933,6 +2933,73 @@ def _run_ping_series(host: str, count: int = 10) -> dict[str, Any]:
     }
 
 
+def _get_storage_health_uncached() -> dict[str, Any]:
+    is_admin = False
+    if os.name == "nt":
+        try:
+            is_admin = bool(ctypes.windll.shell32.IsUserAnAdmin())
+        except Exception:
+            pass
+    script = (
+        "Get-PhysicalDisk | ForEach-Object { "
+        "$r = $_ | Get-StorageReliabilityCounter -ErrorAction SilentlyContinue; "
+        "[PSCustomObject]@{ "
+        "name=$_.FriendlyName; bus=$_.BusType; media=$_.MediaType; "
+        "health=$_.HealthStatus; size_gb=[math]::Round($_.Size / 1GB, 0); "
+        "temp_c=if ($r -and $r.Temperature -gt 0) { [int]$r.Temperature } else { $null }; "
+        "wear_pct=if ($r -and $r.Wear -ne $null) { [int]$r.Wear } else { $null } "
+        "} } | ConvertTo-Json -Compress"
+    )
+    rc, out, _ = run_ps(script, timeout=12)
+    drives: list[dict[str, Any]] = []
+    if rc == 0 and out:
+        try:
+            raw = json.loads(out)
+            if isinstance(raw, dict):
+                raw = [raw]
+            for d in raw:
+                wear = d.get("wear_pct")
+                life_pct = max(0, min(100, 100 - int(wear))) if isinstance(wear, (int, float)) else None
+                drives.append({
+                    "name": str(d.get("name") or "Drive"),
+                    "bus": str(d.get("bus") or ""),
+                    "media": str(d.get("media") or ""),
+                    "health": str(d.get("health") or "Unknown"),
+                    "size_gb": int(d.get("size_gb") or 0),
+                    "temp_c": int(d["temp_c"]) if isinstance(d.get("temp_c"), (int, float)) else None,
+                    "life_pct": life_pct,
+                })
+        except Exception:
+            pass
+    return {"drives": drives, "is_admin": is_admin}
+
+
+def get_storage_health() -> dict[str, Any]:
+    return get_cached("storage_health", 45.0, _get_storage_health_uncached)
+
+
+def execute_network_repair_job(job_id: str) -> None:
+    steps = [
+        ("Flushing DNS cache", ["ipconfig", "/flushdns"]),
+        ("Registering DNS", ["ipconfig", "/registerdns"]),
+        ("Resetting Winsock catalog", ["netsh", "winsock", "reset"]),
+        ("Resetting TCP/IP stack", ["netsh", "int", "ip", "reset"]),
+    ]
+    errors = 0
+    for label, cmd in steps:
+        append_job_log(job_id, f"\n--- {label} ---")
+        rc = run_cmd_streaming(job_id, cmd, timeout=30)
+        if rc != 0:
+            errors += 1
+    append_job_log(
+        job_id,
+        "\nNetwork repair finished! Restart Windows if Winsock/TCP-IP reset succeeded."
+        if errors == 0
+        else "\nSome steps needed Administrator privileges — use Restart as Admin for full repair.",
+    )
+    finish_job(job_id, "done" if errors < len(steps) else "error", {"errors": errors})
+
+
 def execute_ping_stability_job(job_id: str) -> None:
     append_job_log(job_id, "Sending 10 ping packets to 1.1.1.1 and 8.8.8.8...")
     results = {}
@@ -3323,6 +3390,8 @@ class BonjohrWinHandler(BaseHTTPRequestHandler):
             self.send_json(get_hardware_specs())
         elif path == "/api/storage/downloads-scan":
             self.send_json(scan_downloads_and_dupes())
+        elif path == "/api/storage/health":
+            self.send_json(get_storage_health())
         elif path == "/api/cleanup/orphans":
             items = scan_orphan_leftovers()
             self.send_json({"items": items, "total_human": format_bytes(sum(i["size_bytes"] for i in items))})
@@ -3562,6 +3631,10 @@ class BonjohrWinHandler(BaseHTTPRequestHandler):
         elif path == "/api/network/stability":
             job_id = create_job("Ping Stability & Packet Loss Test", "ping -n 10 1.1.1.1 & 8.8.8.8")
             threading.Thread(target=execute_ping_stability_job, args=(job_id,), daemon=True).start()
+            self.send_json({"job_id": job_id})
+        elif path == "/api/network/repair":
+            job_id = create_job("Network Reset & Repair", "flushdns + registerdns + winsock reset + int ip reset")
+            threading.Thread(target=execute_network_repair_job, args=(job_id,), daemon=True).start()
             self.send_json({"job_id": job_id})
         elif path == "/api/network/optimize":
             job_id = create_job("Optimize Internet", "ipconfig /flushdns + latency check")
