@@ -42,16 +42,16 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = (BASE_DIR / "web").resolve()
 AUTH_TOKEN = secrets.token_urlsafe(24)
 
-APP_VERSION = "1.8.6"
-APP_VERSION_LABEL = "1.8.6"
+APP_VERSION = "1.8.7"
+APP_VERSION_LABEL = "1.8.7"
 DEFAULT_GITHUB_REPO = "Mazen-bonjohr/bonjohr-optimizer"
 APP_CHANGELOG = [
-    "Fixed SMART disk health reading on Bazzite/Linux via built-in UDisks2 (no root/sudo or extra downloads needed)",
+    "Replaced Quick Actions with live CPU Telemetry card on Overview (Model, Temperature, Clock Speed, Max Boost, Cores/Threads)",
+    "Streamlined CPU & GPU Telemetry cards to clean 2x2 grids and moved System Uptime to the top bar",
+    "Cut idle GPU & CPU usage dramatically (removed heavy backdrop-filter blur layers & infinite Live dot pulse, set refresh interval to 2s, pause polling when window is hidden)",
+    "Fixed SMART disk health reading on Bazzite/Linux via built-in UDisks2 (no root/sudo needed)",
     "Enabled F6 quick restart shortcut on Bazzite/Linux via POST /api/app/restart",
-    "Added Windows Antivirus (Microsoft Defender) card in Tweaks & Health with Quick/Full/Custom scans, definition updates, and System Health Score integration",
-    "Streamlined System Health Score by hiding Disk, GPU Temp, and Bazzite Services checks",
-    "Removed Ping Stability button (kept Benchmark Fastest DNS auto-switch)",
-    "Kept V prefix only on the version badge in Program Updates & GitHub",
+    "Added Windows Antivirus (Microsoft Defender) card in Tweaks & Health with System Health Score integration",
 ]
 
 LOCALAPPDATA = Path(os.environ.get("LOCALAPPDATA") or (HOME / "AppData" / "Local"))
@@ -846,6 +846,59 @@ def get_active_ports() -> list[dict[str, Any]]:
     return items[:150]
 
 
+def _read_cpu_telemetry_win_uncached() -> dict[str, Any]:
+    name = "CPU"
+    if winreg is not None:
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", 0, winreg.KEY_READ) as k:
+                raw_name = str(winreg.QueryValueEx(k, "ProcessorNameString")[0]).strip()
+                name = re.sub(r"\s+", " ", raw_name.replace("(R)", "").replace("(TM)", "").replace(" CPU", "")).strip() or name
+        except OSError:
+            pass
+    threads = os.cpu_count() or 1
+    cores = threads
+    cur_ghz: float | None = None
+    max_ghz: float | None = None
+    temp_c: int | None = None
+    if os.name == "nt":
+        ps_cpu = (
+            "$p = Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1; "
+            "$t = $null; "
+            "try { "
+            "  $z = Get-CimInstance -Namespace root/WMI -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue | Select-Object -First 1; "
+            "  if ($z -and $z.CurrentTemperature -gt 2732) { $t = [math]::Round(($z.CurrentTemperature - 2732) / 10, 0) } "
+            "} catch {} "
+            "if ($p) { [PSCustomObject]@{ name=$p.Name; cores=$p.NumberOfCores; threads=$p.NumberOfLogicalProcessors; cur=$p.CurrentClockSpeed; max=$p.MaxClockSpeed; temp=$t } | ConvertTo-Json -Compress }"
+        )
+        rc, out, _ = run_ps(ps_cpu, timeout=6)
+        if rc == 0 and out:
+            try:
+                d = json.loads(out)
+                if d.get("name"):
+                    name = re.sub(r"\s+", " ", str(d["name"]).replace("(R)", "").replace("(TM)", "").replace(" CPU", "")).strip() or name
+                if isinstance(d.get("cores"), (int, float)) and int(d["cores"]) > 0:
+                    cores = int(d["cores"])
+                if isinstance(d.get("threads"), (int, float)) and int(d["threads"]) > 0:
+                    threads = int(d["threads"])
+                if isinstance(d.get("cur"), (int, float)) and int(d["cur"]) > 0:
+                    cur_ghz = round(float(d["cur"]) / 1000.0, 2)
+                if isinstance(d.get("max"), (int, float)) and int(d["max"]) > 0:
+                    max_ghz = round(float(d["max"]) / 1000.0, 2)
+                if isinstance(d.get("temp"), (int, float)) and 0 < int(d["temp"]) < 120:
+                    temp_c = int(d["temp"])
+            except Exception:
+                pass
+    return {
+        "name": name,
+        "cores": cores,
+        "threads": threads,
+        "cur_ghz": cur_ghz,
+        "max_ghz": max_ghz,
+        "temp_c": temp_c,
+        "governor": "",
+    }
+
+
 def get_stats() -> dict[str, Any]:
     disks = get_cached("disks", 5.0, get_all_disks)
     all_procs = get_cached("all_procs", 1.8, _collect_all_processes)
@@ -861,6 +914,7 @@ def get_stats() -> dict[str, Any]:
     return {
         "platform": "windows",
         "cpu_pct": cpu_pct,
+        "cpu": get_cached("cpu_telemetry", 5.0, _read_cpu_telemetry_win_uncached),
         "load_avg": [cpu_pct, 0.0, 0.0],
         "cpu_cores": os.cpu_count() or 1,
         "memory": read_meminfo(),

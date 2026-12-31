@@ -33,16 +33,16 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = (BASE_DIR / "web").resolve()
 AUTH_TOKEN = secrets.token_urlsafe(24)
 
-APP_VERSION = "1.8.6"
-APP_VERSION_LABEL = "1.8.6"
+APP_VERSION = "1.8.7"
+APP_VERSION_LABEL = "1.8.7"
 DEFAULT_GITHUB_REPO = "Mazen-bonjohr/bonjohr-optimizer"
 APP_CHANGELOG = [
-    "Fixed SMART disk health reading on Bazzite/Linux via built-in UDisks2 (no root/sudo or extra downloads needed)",
+    "Replaced Quick Actions with live CPU Telemetry card on Overview (Model, Temperature, Clock Speed, Max Boost, Cores/Threads)",
+    "Streamlined CPU & GPU Telemetry cards to clean 2x2 grids and moved System Uptime to the top bar",
+    "Cut idle GPU & CPU usage dramatically (removed heavy backdrop-filter blur layers & infinite Live dot pulse, set refresh interval to 2s, pause polling when window is hidden)",
+    "Fixed SMART disk health reading on Bazzite/Linux via built-in UDisks2 (no root/sudo needed)",
     "Enabled F6 quick restart shortcut on Bazzite/Linux via POST /api/app/restart",
-    "Added Windows Antivirus (Microsoft Defender) card in Tweaks & Health with Quick/Full/Custom scans, definition updates, and System Health Score integration",
-    "Streamlined System Health Score by hiding Disk, GPU Temp, and Bazzite Services checks",
-    "Removed Ping Stability button (kept Benchmark Fastest DNS auto-switch)",
-    "Kept V prefix only on the version badge in Program Updates & GitHub",
+    "Added Windows Antivirus (Microsoft Defender) card in Tweaks & Health with System Health Score integration",
 ]
 
 APP_CFG_PATH = HOME / ".config" / "bonjohr-optimizer" / "settings.json"
@@ -305,6 +305,101 @@ def read_cpu_pct() -> float:
         return round(max(0.0, min(100.0, (1.0 - diff_idle / diff_total) * 100.0)), 1)
     except Exception:
         return 0.0
+
+
+def _read_cpu_static() -> dict[str, Any]:
+    name = ""
+    phys_cores: set[tuple[str, str]] = set()
+    try:
+        cur_phys = "0"
+        for line in Path("/proc/cpuinfo").read_text(encoding="utf-8", errors="ignore").splitlines():
+            if line.startswith("model name") and not name:
+                name = line.split(":", 1)[1].strip()
+            elif line.startswith("physical id"):
+                cur_phys = line.split(":", 1)[1].strip()
+            elif line.startswith("core id"):
+                phys_cores.add((cur_phys, line.split(":", 1)[1].strip()))
+    except Exception:
+        pass
+    name = re.sub(r"\s+", " ", name.replace("(R)", "").replace("(TM)", "").replace(" CPU", "")).strip()
+    max_ghz: float | None = None
+    try:
+        p = Path("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq")
+        if p.is_file():
+            raw = p.read_text(encoding="utf-8").strip()
+            if raw.isdigit():
+                max_ghz = round(int(raw) / 1_000_000, 2)
+    except Exception:
+        pass
+    threads = os.cpu_count() or 1
+    cores = len(phys_cores) if phys_cores else threads
+    return {"name": name or "CPU", "cores": cores, "threads": threads, "max_ghz": max_ghz}
+
+
+def _read_cpu_temp_c() -> int | None:
+    preferred = ("coretemp", "k10temp", "zenpower", "cpu_thermal", "soc_thermal")
+    hwmon_root = Path("/sys/class/hwmon")
+    if not hwmon_root.is_dir():
+        return None
+    fallback: int | None = None
+    try:
+        for hw in sorted(hwmon_root.iterdir()):
+            name_f = hw / "name"
+            if not name_f.is_file():
+                continue
+            driver = name_f.read_text(encoding="utf-8", errors="ignore").strip().lower()
+            t1 = hw / "temp1_input"
+            if driver in preferred and t1.is_file():
+                raw = t1.read_text(encoding="utf-8", errors="ignore").strip()
+                if raw.lstrip("-").isdigit():
+                    val = int(raw) // 1000
+                    if 0 < val < 120:
+                        return val
+            if fallback is None and driver.startswith("nct"):
+                for lbl_f in sorted(hw.glob("temp*_label")):
+                    lbl = lbl_f.read_text(encoding="utf-8", errors="ignore").strip().lower()
+                    if lbl == "cpu":
+                        inp = hw / lbl_f.name.replace("_label", "_input")
+                        if inp.is_file():
+                            raw = inp.read_text(encoding="utf-8", errors="ignore").strip()
+                            if raw.lstrip("-").isdigit():
+                                val = int(raw) // 1000
+                                if 0 < val < 120:
+                                    fallback = val
+    except Exception:
+        pass
+    return fallback
+
+
+def read_cpu_telemetry() -> dict[str, Any]:
+    static = get_cached("cpu_static", 60.0, _read_cpu_static)
+    cur_ghz: float | None = None
+    try:
+        freqs: list[int] = []
+        for f in Path("/sys/devices/system/cpu").glob("cpu[0-9]*/cpufreq/scaling_cur_freq"):
+            raw = f.read_text(encoding="utf-8", errors="ignore").strip()
+            if raw.isdigit():
+                freqs.append(int(raw))
+        if freqs:
+            cur_ghz = round((sum(freqs) / len(freqs)) / 1_000_000, 2)
+    except Exception:
+        pass
+    governor = ""
+    try:
+        gp = Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")
+        if gp.is_file():
+            governor = gp.read_text(encoding="utf-8", errors="ignore").strip()
+    except Exception:
+        pass
+    return {
+        "name": static["name"],
+        "cores": static["cores"],
+        "threads": static["threads"],
+        "max_ghz": static["max_ghz"],
+        "cur_ghz": cur_ghz,
+        "temp_c": _read_cpu_temp_c(),
+        "governor": governor,
+    }
 
 
 def read_uptime() -> str:
@@ -948,6 +1043,7 @@ def get_stats() -> dict[str, Any]:
     )[:10]
     return {
         "cpu_pct": read_cpu_pct(),
+        "cpu": read_cpu_telemetry(),
         "load_avg": [round(load1, 2), round(load5, 2), round(load15, 2)],
         "cpu_cores": os.cpu_count() or 1,
         "memory": read_meminfo(),

@@ -37,7 +37,7 @@
         </div>
         <div>
           <div class="brand-name">BONJOHR <span>OPT</span></div>
-          <div class="brand-sub">Bazzite Optimizer · <span id="brandVersion">1.8.6</span></div>
+          <div class="brand-sub">Bazzite Optimizer · <span id="brandVersion">1.8.7</span></div>
         </div>
       </div>
 
@@ -100,6 +100,7 @@
           <p class="subtitle" id="viewSubtitle">Live Bazzite performance &amp; health telemetry</p>
         </div>
         <div class="topbar-badges">
+          <span class="badge" id="badgeUptime">Uptime: —</span>
           <span class="badge" id="badgeSb">Secure Boot: —</span>
           <span class="badge live-dot"><i></i>Live</span>
         </div>
@@ -185,45 +186,19 @@
               <div class="kv"><span>Temperature</span><strong id="gpuTemp">—</strong></div>
               <div class="kv"><span>VRAM Used</span><strong id="gpuVram">—</strong></div>
               <div class="kv"><span>Power Draw</span><strong id="gpuPower">—</strong></div>
-              <div class="kv"><span>System Uptime</span><strong id="sysUptime">—</strong></div>
-              <div class="kv"><span>Hostname</span><strong id="sysHost">—</strong></div>
             </div>
           </div>
 
-          <div class="card" id="quickActionsCard">
+          <div class="card" id="cpuTelemetryCard">
             <div class="card-head">
-              <h2>Quick Actions</h2>
-              <span class="chip emerald-chip">Bazzite Safe</span>
+              <h2>CPU Telemetry</h2>
+              <span class="chip emerald-chip" id="cpuCoresChip">—</span>
             </div>
-            <div class="quick-grid">
-              <button class="quick-btn" data-nav="boost">
-                <div class="quick-head">
-                  <span class="quick-ico cyan-bg"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/></svg></span>
-                  <strong>Memory Trim &amp; Boost</strong>
-                </div>
-                <span>Drop disk cache, flush DNS, TRIM SSD</span>
-              </button>
-              <button class="quick-btn" data-nav="storage">
-                <div class="quick-head">
-                  <span class="quick-ico emerald-bg"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M6 6l1 14a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-14"/></svg></span>
-                  <strong>Storage &amp; Cleanup</strong>
-                </div>
-                <span>Temp cache, Downloads, duplicates &amp; leftovers</span>
-              </button>
-              <button class="quick-btn" data-nav="updates">
-                <div class="quick-head">
-                  <span class="quick-ico violet-bg"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg></span>
-                  <strong>App Update</strong>
-                </div>
-                <span>Update installed apps one by one</span>
-              </button>
-              <button class="quick-btn" data-nav="apps">
-                <div class="quick-head">
-                  <span class="quick-ico amber-bg"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8l-9-5-9 5 9 5 9-5z"/><path d="M3 8v8l9 5 9-5V8"/><path d="M12 13v8"/></svg></span>
-                  <strong>Remove Apps</strong>
-                </div>
-                <span>Uninstall Flatpak or Homebrew packages</span>
-              </button>
+            <div class="kv-grid" id="cpuDetails">
+              <div class="kv"><span>Model</span><strong id="cpuModel">—</strong></div>
+              <div class="kv"><span>Temperature</span><strong id="cpuTemp">—</strong></div>
+              <div class="kv"><span>Clock Speed</span><strong id="cpuClock">—</strong></div>
+              <div class="kv"><span>Max Boost</span><strong id="cpuMaxClock">—</strong></div>
             </div>
           </div>
         </div>
@@ -840,8 +815,8 @@
               </label>
               <label class="setting-row toggle-row">
                 <div>
-                  <strong>Show Quick Actions</strong>
-                  <span>Display shortcut buttons on Overview.</span>
+                  <strong>Show CPU Telemetry</strong>
+                  <span>Display live CPU telemetry card on Overview.</span>
                 </div>
                 <input type="checkbox" class="toggle-input" id="setShowQuick" />
               </label>
@@ -961,12 +936,12 @@
               </div>
               <div class="btn-row">
                 <span class="chip" id="githubStatusChip">GitHub: Not linked</span>
-                <span class="chip emerald-chip" id="appVersionBadge">V1.8.6</span>
+                <span class="chip emerald-chip" id="appVersionBadge">V1.8.7</span>
               </div>
             </div>
             <div class="update-box">
               <div class="update-status-row">
-                <strong id="appUpdateHeadline">Bonjohr Optimizer 1.8.6</strong>
+                <strong id="appUpdateHeadline">Bonjohr Optimizer 1.8.7</strong>
                 <div class="btn-row">
                   <button class="btn-secondary" id="btnCheckProgramUpdate">Check Updates</button>
                   <button class="btn-secondary" id="btnSyncGitHub">Sync</button>

@@ -13,7 +13,7 @@ const VIEW_META = {
   settings: ["Settings", "Customize meters, updates, autostart, auto RAM trim & layout"],
 };
 
-const FAST_REFRESH_MS = 1000;
+const FAST_REFRESH_MS = 2000;
 
 const DEFAULT_SETTINGS = {
   meterStyle: "line",
@@ -143,8 +143,8 @@ function applySettings() {
   document.body.dataset.winStyle = settings.winStyle || "default";
   document.body.classList.toggle("compact", Boolean(settings.compact));
 
-  const quickCard = document.getElementById("quickActionsCard");
-  if (quickCard) quickCard.classList.toggle("hidden", !settings.showQuick);
+  const cpuCard = document.getElementById("cpuTelemetryCard");
+  if (cpuCard) cpuCard.classList.toggle("hidden", !settings.showQuick);
   const procsCard = document.getElementById("topProcsCard");
   if (procsCard) procsCard.classList.toggle("hidden", !settings.showProcs);
 
@@ -204,12 +204,20 @@ function applySettings() {
 function restartStatsTimer() {
   if (statsTimer) clearInterval(statsTimer);
   statsTimer = setInterval(() => {
+    if (document.hidden) return;
     refreshStats();
     if (currentView === "taskmanager" && !tmPaused) {
       loadTaskManager();
     }
   }, FAST_REFRESH_MS);
 }
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) {
+    refreshStats();
+    if (currentView === "taskmanager" && !tmPaused) loadTaskManager();
+  }
+});
 
 let currentView = "overview";
 let currentAppTab = "flatpak";
@@ -475,6 +483,20 @@ function renderStats(s) {
   document.getElementById("memAvailLbl").textContent = fmtBytes(m.available);
   document.getElementById("memSwapLbl").textContent = `${fmtBytes(m.swap_used)} / ${fmtBytes(m.swap_total)}`;
 
+  if (s.cpu) {
+    const c = s.cpu;
+    const chip = document.getElementById("cpuCoresChip");
+    if (chip) chip.textContent = `${c.cores || s.cpu_cores || "?"}C / ${c.threads || s.cpu_cores || "?"}T`;
+    const mEl = document.getElementById("cpuModel");
+    if (mEl) mEl.textContent = c.name || "—";
+    const tEl = document.getElementById("cpuTemp");
+    if (tEl) tEl.textContent = typeof c.temp_c === "number" ? fmtTemp(c.temp_c) : "—";
+    const clEl = document.getElementById("cpuClock");
+    if (clEl) clEl.textContent = typeof c.cur_ghz === "number" ? `${c.cur_ghz.toFixed(2)} GHz` : "—";
+    const mxEl = document.getElementById("cpuMaxClock");
+    if (mxEl) mxEl.textContent = typeof c.max_ghz === "number" ? `${c.max_ghz.toFixed(2)} GHz` : "—";
+  }
+
   if (s.gpu) {
     document.getElementById("statGpu").textContent = `${s.gpu.util_pct}%`;
     document.getElementById("barGpu").style.width = `${s.gpu.util_pct}%`;
@@ -494,8 +516,8 @@ function renderStats(s) {
 
   renderDiskCard(s.disks || (s.disk ? [s.disk] : []));
 
-  document.getElementById("sysUptime").textContent = s.uptime;
-  document.getElementById("sysHost").textContent = s.system.hostname;
+  const upEl = document.getElementById("badgeUptime");
+  if (upEl) upEl.textContent = `Uptime: ${s.uptime}`;
 
   const sbEl = document.getElementById("badgeSb");
   const sbEnabled = s.secure_boot.toLowerCase().includes("enabled");
@@ -2467,7 +2489,7 @@ function applyPlatformMeta(meta) {
   VIEW_META.startup[1] = meta.startup_sub || VIEW_META.startup[1];
   const sub = document.querySelector(".brand-sub");
   if (sub) {
-    const ver = document.getElementById("brandVersion")?.textContent || "1.8.6";
+    const ver = document.getElementById("brandVersion")?.textContent || "1.8.7";
     sub.innerHTML = `${escapeHtml(meta.brand_sub || "Windows Optimizer")} · <span id="brandVersion">${escapeHtml(ver)}</span>`;
   }
   const autostartStrong = document.querySelector("#setAutostart")?.closest(".setting-row")?.querySelector("strong");
@@ -2475,14 +2497,7 @@ function applyPlatformMeta(meta) {
   if (autostartStrong && meta.autostart_label) autostartStrong.textContent = meta.autostart_label;
   if (autostartSpan && meta.autostart_desc) autostartSpan.textContent = meta.autostart_desc;
 
-  // Overview quick actions
-  setText("#quickActionsCard .card-head .chip", meta.safe_badge);
-  const qDesc = (nav, txt) => {
-    const el = document.querySelector(`#quickActionsCard [data-nav="${nav}"] > span`);
-    if (el && txt) el.textContent = txt;
-  };
-  qDesc("boost", meta.quick_boost_desc);
-  qDesc("apps", meta.quick_apps_desc);
+  // Overview quick actions replaced with CPU Telemetry
 
   // Boost & RAM
   const boostHint = document.querySelector("#view-boost .card .hint");
@@ -2626,7 +2641,7 @@ async function loadAppSettings() {
         }
       }
     }
-    const verLabel = s.app_version_label || "1.8.6";
+    const verLabel = s.app_version_label || "1.8.7";
     const withV = (v) => (v && !/^[vV]/.test(v) ? `V${v}` : v);
     document.getElementById("brandVersion").textContent = verLabel;
     document.getElementById("appVersionBadge").textContent = withV(verLabel);
