@@ -2451,6 +2451,8 @@ class AppSettings:
             "update_url": "",
             "telemetry_consent": None,
             "monitor_url": "",
+            "last_reported_sig": "",
+            "last_reported_version": "",
             "ui_settings": {},
             "ignored_updates": [],
         }
@@ -2469,6 +2471,8 @@ class AppSettings:
                     if "telemetry_consent" in raw and raw.get("telemetry_consent") in (True, False, None):
                         defaults["telemetry_consent"] = raw.get("telemetry_consent")
                     defaults["monitor_url"] = str(raw.get("monitor_url", "")).strip()[:300]
+                    defaults["last_reported_sig"] = str(raw.get("last_reported_sig", "")).strip()[:64]
+                    defaults["last_reported_version"] = str(raw.get("last_reported_version", "")).strip()[:40]
                     if isinstance(raw.get("ui_settings"), dict):
                         defaults["ui_settings"] = raw["ui_settings"]
                     if isinstance(raw.get("ignored_updates"), list):
@@ -2528,6 +2532,10 @@ class AppSettings:
                 if murl and not (murl.startswith("http://") or murl.startswith("https://")):
                     raise ValueError("Enter a valid http:// or https:// URL.")
                 self._config["monitor_url"] = murl
+            if "last_reported_sig" in body:
+                self._config["last_reported_sig"] = str(body["last_reported_sig"] or "").strip()[:64]
+            if "last_reported_version" in body:
+                self._config["last_reported_version"] = str(body["last_reported_version"] or "").strip()[:40]
             if "ui_settings" in body and isinstance(body["ui_settings"], dict):
                 self._config["ui_settings"] = body["ui_settings"]
             if "ignored_updates" in body and isinstance(body["ignored_updates"], list):
@@ -4223,18 +4231,31 @@ class _SessionReporter:
         self._thread: threading.Thread | None = None
         self._active_url = ""
 
-    def collect_summary(self) -> dict[str, str]:
+    def collect_summary(self) -> tuple[dict[str, str], str]:
         specs = get_hardware_specs()
         total_b, _, free_b = shutil.disk_usage("C:\\")
-        return {
+        total_gb = round(total_b / (1024 ** 3))
+        summary = {
             "device_name": socket.gethostname() or platform.node() or "unknown_pc",
             "os_name": str(specs.get("os") or f"Windows {platform.release()}"),
             "app_version": APP_VERSION_LABEL,
             "cpu_summary": str(specs.get("cpu") or ""),
             "gpu_summary": str(specs.get("gpu") or ""),
             "ram_summary": str(specs.get("ram") or ""),
-            "disk_summary": f"Disk {round(free_b / (1024 ** 3)):.0f}/{round(total_b / (1024 ** 3)):.0f} GB free",
+            "disk_summary": f"Disk {round(free_b / (1024 ** 3)):.0f}/{total_gb:.0f} GB free",
         }
+        # Stable fingerprint: ignores volatile free-disk-space changes
+        fp_data = {
+            "device_name": summary["device_name"],
+            "os_name": summary["os_name"],
+            "app_version": summary["app_version"],
+            "cpu_summary": summary["cpu_summary"],
+            "gpu_summary": summary["gpu_summary"],
+            "ram_summary": summary["ram_summary"],
+            "disk_total_gb": total_gb,
+        }
+        sig = hashlib.sha256(json.dumps(fp_data, sort_keys=True).encode("utf-8")).hexdigest()[:24]
+        return summary, sig
 
     def _is_discord(self, url: str) -> bool:
         return "discord.com/api/webhooks/" in url or "discordapp.com/api/webhooks/" in url
@@ -4266,7 +4287,14 @@ class _SessionReporter:
 
         def worker() -> None:
             try:
-                summary = self.collect_summary()
+                summary, sig = self.collect_summary()
+                cur_cfg = _app_settings.get()
+                if (
+                    cur_cfg.get("last_reported_sig") == sig
+                    and cur_cfg.get("last_reported_version") == APP_VERSION_LABEL
+                ):
+                    # Already reported this exact hardware/OS/version — skip duplicate send
+                    return
                 if self._is_discord(url):
                     fields = [
                         {"name": "OS", "value": summary["os_name"] or "Unknown", "inline": True},
@@ -4281,6 +4309,10 @@ class _SessionReporter:
                 else:
                     res = self._post_json(f"{url}/api/session/start", summary)
                     self._session_id = str(res.get("session_id") or "")
+                _app_settings.update({
+                    "last_reported_sig": sig,
+                    "last_reported_version": APP_VERSION_LABEL,
+                })
             except Exception:
                 return
 
