@@ -2560,6 +2560,8 @@ def _get_dns_status_uncached() -> dict[str, Any]:
         if any(s in (p1, p2) for s in servers):
             preset = p_name
             break
+    if preset == "auto" and servers:
+        preset = "custom"
     pings = _parallel_dns_pings()
     return {
         "connection": conn_name,

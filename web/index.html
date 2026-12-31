@@ -450,7 +450,7 @@
           <div class="card-head">
             <div class="tab-group" id="storageTabs">
               <button class="tab active" data-st-tab="cleanup">Temp Cleanup</button>
-              <button class="tab" data-st-tab="downloads">Downloads &amp; Duplicates</button>
+              <button class="tab" data-st-tab="downloads">Duplicates</button>
               <button class="tab" data-st-tab="orphans">Orphan Leftovers</button>
             </div>
           </div>
@@ -476,14 +476,12 @@
               <span class="chip" id="dlSummaryChip">Not scanned yet</span>
               <div class="btn-row">
                 <button class="btn-secondary" id="btnSelectAllDownloads">Select All</button>
-                <button class="btn-secondary" id="btnScanDownloads">Scan Downloads</button>
+                <button class="btn-secondary" id="btnScanDownloads">Scan Duplicates</button>
                 <button class="btn-danger" id="btnDeleteDlSelected" style="padding:8px 13px">Move Selected to Trash</button>
               </div>
             </div>
-            <h3 style="margin:10px 0 8px">Old Installers &amp; Archives</h3>
-            <div class="picker-list st-list" id="dlInstallers"><div class="muted">Click "Scan Downloads" to inspect.</div></div>
-            <h3 style="margin:14px 0 8px">Exact Duplicate Files (SHA-256)</h3>
-            <div class="picker-list st-list" id="dlDuplicates"><div class="muted">No scan run yet.</div></div>
+            <h3 style="margin:10px 0 8px">Exact Duplicate Files (SHA-256)</h3>
+            <div class="picker-list st-list" id="dlDuplicates"><div class="muted">Click "Scan Duplicates" to inspect.</div></div>
           </div>
 
           <div class="st-panel" id="st-orphans">

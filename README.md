@@ -76,7 +76,7 @@ winget install Git.Git
 - **Boost & RAM / Game Mode**: One-click Game Mode Boost (switches to **Ultimate Performance** on Windows / **Gaming Performance** on Bazzite, trims RAM, flushes DNS, optional background app close), DNS switcher (`1.1.1.1`, `8.8.8.8`, **Quad9 `9.9.9.9`**, **OpenDNS `208.67.222.222`**, Auto) with **Benchmark Fastest** & **Ping Stability** test, and SSD TRIM / ReTrim.
 - **Storage & Tools**: Unified view with 3 tabs:
   - **Temp Cleanup** (Windows Temp combines `%TEMP%`, `C:\Windows\Temp`, and `C:\Windows\Prefetch`; safe Linux user caches on Bazzite)
-  - **Downloads & Duplicates** (SHA-256 duplicate finder with smart **Select All** preserving originals)
+  - **Duplicates** (SHA-256 duplicate finder with smart **Select All** preserving originals)
   - **Orphan Leftovers** (detects leftover app data from uninstalled apps, with **Select All**)
 - **App Remove (Revo Mode)**: Fixed-layout table with always-visible Remove button, deep leftover scanning across install directories (`InstallLocation`), `AppData` / `LocalAppData` / `ProgramData` / `Program Files` / `Documents` / `Saved Games`, shortcuts, and `HKCU` / `HKLM` / `WOW6432Node` registry keys on Windows (and Flatpak/Homebrew leftovers on Bazzite).
 - **App Update**: Per-app update table (`winget upgrade --id` / `choco upgrade` on Windows; `flatpak update` / `brew upgrade` / `rpm-ostree upgrade` on Bazzite) with search, sidebar **update count badge**, persistent **Ignore / Restore** per app, live Activity Log streaming, and a Windows-only **Essential Runtimes** section (official Microsoft packages).

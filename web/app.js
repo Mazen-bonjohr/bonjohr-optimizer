@@ -268,10 +268,11 @@ async function api(path, options = {}) {
   return data;
 }
 
-function toast(msg, kind = "info") {
+function toast(msg, kind = "info", isHtml = false) {
   const el = document.createElement("div");
   el.className = `toast ${kind}`;
-  el.textContent = msg;
+  if (isHtml) el.innerHTML = msg;
+  else el.textContent = msg;
   document.getElementById("toasts").appendChild(el);
   setTimeout(() => el.remove(), 3800);
 }
@@ -495,6 +496,7 @@ async function loadCleanup() {
   try {
     const data = await api("/api/cleanup/scan");
     cleanupItems = data.items;
+    updateHsFromCleanup(cleanupItems);
     list.innerHTML = cleanupItems
       .map(
         (item) => `<label class="cleanup-item">
@@ -818,13 +820,15 @@ async function loadTweaks() {
 function syncNavUpdateBadge(count) {
   _hsUpdateCount = count;
   const b = document.getElementById("navUpdateBadge");
-  if (!b) return;
-  if (count > 0) {
-    b.textContent = String(count);
-    b.classList.remove("hidden");
-  } else {
-    b.classList.add("hidden");
+  if (b) {
+    if (count > 0) {
+      b.textContent = String(count);
+      b.classList.remove("hidden");
+    } else {
+      b.classList.add("hidden");
+    }
   }
+  if (lastStats) renderHealthScore(lastStats);
 }
 
 async function loadHealth() {
@@ -847,6 +851,7 @@ async function loadHealth() {
     document.getElementById("hlShader").textContent = h.steam_shader_human;
     document.getElementById("hlFailed").textContent = h.failed_services;
     document.getElementById("hlOstree").textContent = h.rpm_ostree;
+    updateHsFromHealth(h);
   } catch (err) {
     toast(`Health check failed: ${err.message}`, "err");
   }
@@ -895,8 +900,55 @@ document.getElementById("baCopy")?.addEventListener("click", async () => {
 });
 
 let _hsUpdateCount = 0;
+let _hsDnsPreset = "";
+let _hsDnsLabel = "";
+let _hsJunkBytes = null;
+let _hsOsHealth = null; // { ok: boolean, label: string }
 let _lastHealthScore = null;
 let _fixAllRunning = false;
+
+function updateHsFromHealth(h) {
+  if (!h) return;
+  const isWin = window.__platformMeta?.platform === "windows";
+  if (isWin) {
+    const def = String(h.swappiness || "").toLowerCase();
+    if (def === "enabled") _hsOsHealth = { ok: true, label: "Defender On ✓" };
+    else if (def === "disabled") _hsOsHealth = { ok: false, label: "Defender Off" };
+    else _hsOsHealth = null;
+  } else {
+    const raw = String(h.failed_services || "");
+    const m = raw.match(/(\d+)\s+loaded units listed/i);
+    if (m) {
+      const count = Number(m[1]);
+      _hsOsHealth = count === 0
+        ? { ok: true, label: "Services OK ✓" }
+        : { ok: false, label: `${count} Failed Service${count === 1 ? "" : "s"}` };
+    } else if (/no failed units/i.test(raw)) {
+      _hsOsHealth = { ok: true, label: "Services OK ✓" };
+    } else {
+      _hsOsHealth = null;
+    }
+  }
+  if (lastStats) renderHealthScore(lastStats);
+}
+
+function updateHsFromCleanup(items) {
+  if (!Array.isArray(items)) return;
+  const isWin = window.__platformMeta?.platform === "windows";
+  const targets = isWin ? new Set(["win_temp"]) : new Set(["thumbnails", "pip_cache", "font_cache"]);
+  let total = 0;
+  for (const item of items) {
+    if (targets.has(item.id)) total += Number(item.size_bytes || 0);
+  }
+  _hsJunkBytes = total;
+  if (lastStats) renderHealthScore(lastStats);
+}
+
+function refreshHsBackground() {
+  api("/api/health").then(updateHsFromHealth).catch(() => {});
+  api("/api/cleanup/scan").then((d) => updateHsFromCleanup(d.items)).catch(() => {});
+}
+
 function renderHealthScore(s) {
   const arc = document.getElementById("hsArc");
   const num = document.getElementById("hsNum");
@@ -906,30 +958,65 @@ function renderHealthScore(s) {
 
   let score = 100;
   const chips = [];
-  const ramPct = Number(s.memory?.used_pct || 0);
-  if (ramPct >= 85) { score -= 22; chips.push({ t: `RAM ${ramPct.toFixed(0)}% (High)`, c: "" }); }
-  else if (ramPct >= 70) { score -= 10; chips.push({ t: `RAM ${ramPct.toFixed(0)}%`, c: "" }); }
-  else { chips.push({ t: `RAM ${ramPct.toFixed(0)}% ✓`, c: "emerald-chip" }); }
 
-  const sbOn = String(s.secure_boot || "").toLowerCase().includes("enabled");
-  if (sbOn) chips.push({ t: "Secure Boot ✓", c: "emerald-chip" });
-  else { score -= 8; chips.push({ t: "Secure Boot Off", c: "" }); }
-
+  // 1. Power Plan (-15)
   const pp = String(s.power_profile || "").toLowerCase();
   const isPerf = pp.includes("e9a42b02") || pp.includes("8c5e7fda") || pp.includes("throughput") || pp.includes("latency");
   const isSaver = pp.includes("a1841308") || pp.includes("powersave") || pp.includes("power-saver");
-  if (isPerf) chips.push({ t: "Perf Plan ✓", c: "emerald-chip" });
-  else if (isSaver) { score -= 8; chips.push({ t: "Power Saver", c: "" }); }
-  else if (!pp || pp === "unknown") { score -= 8; chips.push({ t: "Power Plan ?", c: "" }); }
-  else { score -= 8; chips.push({ t: "Balanced Plan", c: "" }); }
+  if (isPerf) chips.push({ t: "Perf Plan ✓", c: "emerald-chip", nav: "tweaks" });
+  else if (isSaver) { score -= 15; chips.push({ t: "Power Saver", c: "", nav: "tweaks" }); }
+  else if (!pp || pp === "unknown") { score -= 15; chips.push({ t: "Power Plan ?", c: "", nav: "tweaks" }); }
+  else { score -= 15; chips.push({ t: "Balanced Plan", c: "", nav: "tweaks" }); }
 
+  // 2. DNS / Internet (-10)
+  if (_hsDnsPreset) {
+    if (_hsDnsPreset !== "auto") {
+      chips.push({ t: _hsDnsLabel ? `DNS: ${_hsDnsLabel} ✓` : "DNS Optimized ✓", c: "emerald-chip", nav: "boost" });
+    } else {
+      score -= 10;
+      chips.push({ t: "Default DNS", c: "", nav: "boost" });
+    }
+  }
+
+  // 3. Temp / Junk Cache (-10 if >1 GB, -5 if >500 MB)
+  if (_hsJunkBytes !== null) {
+    const mb = _hsJunkBytes / (1024 * 1024);
+    if (mb > 1024) {
+      score -= 10;
+      chips.push({ t: `Junk ${fmtBytes(_hsJunkBytes)}`, c: "", nav: "storage" });
+    } else if (mb > 500) {
+      score -= 5;
+      chips.push({ t: `Junk ${fmtBytes(_hsJunkBytes)}`, c: "", nav: "storage" });
+    } else {
+      chips.push({ t: "Temp Clean ✓", c: "emerald-chip", nav: "storage" });
+    }
+  }
+
+  // 4. Disk Space (-20 if >=90%, -8 if >=80%)
   const diskPct = Number(s.disk?.used_pct || 0);
-  if (diskPct >= 90) { score -= 16; chips.push({ t: `Disk ${diskPct.toFixed(0)}% (Low Free)`, c: "" }); }
-  else if (diskPct >= 80) { score -= 6; chips.push({ t: `Disk ${diskPct.toFixed(0)}%`, c: "" }); }
+  if (diskPct >= 90) { score -= 20; chips.push({ t: `Disk ${diskPct.toFixed(0)}% (Low Free)`, c: "", nav: "storage" }); }
+  else if (diskPct >= 80) { score -= 8; chips.push({ t: `Disk ${diskPct.toFixed(0)}%`, c: "", nav: "storage" }); }
+  else if (diskPct > 0) { chips.push({ t: `Disk ${diskPct.toFixed(0)}% ✓`, c: "emerald-chip", nav: "storage" }); }
 
+  // 5. GPU Temp (-15 if >=85°C)
+  const gpuTemp = Number(s.gpu?.temp_c || 0);
+  if (gpuTemp >= 85) { score -= 15; chips.push({ t: `GPU ${gpuTemp}°C (Hot)`, c: "", nav: "tweaks" }); }
+  else if (gpuTemp > 0) { chips.push({ t: `GPU ${gpuTemp}°C ✓`, c: "emerald-chip", nav: "tweaks" }); }
+
+  // 6. OS Health (-15 if failed services on Bazzite or Defender off on Windows)
+  if (_hsOsHealth) {
+    if (_hsOsHealth.ok) {
+      chips.push({ t: _hsOsHealth.label, c: "emerald-chip", nav: "tweaks" });
+    } else {
+      score -= 15;
+      chips.push({ t: _hsOsHealth.label, c: "", nav: "tweaks" });
+    }
+  }
+
+  // 7. Pending App Updates (-3 each, max -15)
   if (_hsUpdateCount > 0) {
-    score -= Math.min(12, _hsUpdateCount * 3);
-    chips.push({ t: `${_hsUpdateCount} update${_hsUpdateCount === 1 ? "" : "s"}`, c: "" });
+    score -= Math.min(15, _hsUpdateCount * 3);
+    chips.push({ t: `${_hsUpdateCount} update${_hsUpdateCount === 1 ? "" : "s"}`, c: "", nav: "updates" });
   }
 
   score = Math.max(0, Math.min(100, Math.round(score)));
@@ -940,7 +1027,9 @@ function renderHealthScore(s) {
   num.textContent = String(score);
   lbl.textContent = score >= 80 ? "Optimal" : score >= 55 ? "Good" : "Needs Attention";
   lbl.className = `chip ${score >= 80 ? "emerald-chip" : ""}`;
-  chipsHost.innerHTML = chips.map((ch) => `<span class="chip ${ch.c}">${escapeHtml(ch.t)}</span>`).join("");
+  chipsHost.innerHTML = chips
+    .map((ch) => `<span class="chip ${ch.c}" data-hs-nav="${ch.nav}" title="Open ${escapeHtml(ch.nav)}">${escapeHtml(ch.t)}</span>`)
+    .join("");
 
   _lastHealthScore = score;
   const fixBtn = document.getElementById("btnFixAll");
@@ -950,6 +1039,11 @@ function renderHealthScore(s) {
     fixBtn.title = isMax ? "System Health Score is already 100%." : "";
   }
 }
+
+document.getElementById("hsChips")?.addEventListener("click", (e) => {
+  const chip = e.target.closest("[data-hs-nav]");
+  if (chip?.dataset.hsNav) switchView(chip.dataset.hsNav);
+});
 
 document.getElementById("btnFixAll")?.addEventListener("click", async () => {
   const btn = document.getElementById("btnFixAll");
@@ -972,6 +1066,7 @@ document.getElementById("btnFixAll")?.addEventListener("click", async () => {
     let freedHuman = "0 B";
     await new Promise((resolve) => pollJob(clRes.job_id, (job) => { freedHuman = job?.result?.freed_human || freedHuman; resolve(); }));
     await new Promise((resolve) => pollJob(gmRes.job_id, () => resolve()));
+    refreshHsBackground();
     await refreshStats();
     const afterRam = lastStats?.memory?.used_pct ?? beforeRam;
     showBeforeAfter("Fix All Optimization Complete", [
@@ -2411,6 +2506,10 @@ async function loadDnsStatus() {
     document.querySelectorAll("[data-dns-preset]").forEach((b) =>
       b.classList.toggle("active", b.dataset.dnsPreset === d.preset)
     );
+    const dnsNames = { cloudflare: "Cloudflare", google: "Google", quad9: "Quad9", opendns: "OpenDNS", custom: "Custom" };
+    _hsDnsPreset = String(d.preset || "auto").toLowerCase();
+    _hsDnsLabel = dnsNames[_hsDnsPreset] || "";
+    if (lastStats) renderHealthScore(lastStats);
   } catch {}
 }
 
@@ -2501,23 +2600,12 @@ document.getElementById("storageTabs").addEventListener("click", (e) => {
 
 async function loadDownloadsScan() {
   document.getElementById("dlSummaryChip").textContent = "Scanning…";
-  document.getElementById("dlInstallers").innerHTML = `<div class="muted">Scanning Downloads…</div>`;
   document.getElementById("dlDuplicates").innerHTML = `<div class="muted">Hashing duplicate candidates…</div>`;
   try {
     const d = await api("/api/storage/downloads-scan");
-    document.getElementById("dlSummaryChip").textContent = `${d.installers.length} installers (${d.installer_total_human}) · ${d.duplicates.length} duplicate groups (${d.duplicate_total_human})`;
-    document.getElementById("dlInstallers").innerHTML = d.installers.length
-      ? d.installers
-          .map(
-            (it) => `<label class="dr-item">
-              <input type="checkbox" data-dl-path="${escapeHtml(it.path)}" />
-              <div class="dr-item-body"><div class="dr-path" title="${escapeHtml(it.path)}">${escapeHtml(it.name)}</div></div>
-              <span class="dr-size">${escapeHtml(it.size_human)}</span>
-            </label>`
-          )
-          .join("")
-      : `<div class="muted">No installers or archives found in Downloads.</div>`;
-    document.getElementById("dlDuplicates").innerHTML = d.duplicates.length
+    const grpCount = (d.duplicates || []).length;
+    document.getElementById("dlSummaryChip").textContent = `${grpCount} duplicate group${grpCount === 1 ? "" : "s"} (${d.duplicate_total_human})`;
+    document.getElementById("dlDuplicates").innerHTML = grpCount
       ? d.duplicates
           .map(
             (g) => `<div class="dupe-group">
@@ -2533,7 +2621,7 @@ async function loadDownloadsScan() {
             </div>`
           )
           .join("")
-      : `<div class="muted">No exact duplicate files found in Downloads.</div>`;
+      : `<div class="muted">No exact duplicate files found.</div>`;
   } catch (err) {
     document.getElementById("dlSummaryChip").textContent = "Scan error";
     toast(err.message, "err");
@@ -2646,14 +2734,27 @@ document.getElementById("btnDeleteOrphans").addEventListener("click", () => {
   });
 });
 
+// Welcome greeting on launch
+function showWelcomeMessage() {
+  const hour = new Date().getHours();
+  const greeting =
+    hour >= 5 && hour < 12 ? "Good morning" :
+    hour >= 12 && hour < 18 ? "Good afternoon" :
+    "Good evening";
+  toast(`${greeting}, <strong>Mazen</strong>! Welcome back.`, "ok", true);
+}
+
 // Boot
 initGauges();
 applySettings();
 loadAppSettings();
 loadDiscordStatus();
+loadDnsStatus();
 refreshStats();
 restartStatsTimer();
-// Quietly populate App Update badge a few seconds after launch
+setTimeout(showWelcomeMessage, 450);
+// Quietly populate Health Score (junk + OS health) & App Update badge after launch
+setTimeout(refreshHsBackground, 1200);
 setTimeout(() => {
   api("/api/updates/check")
     .then((d) => {
