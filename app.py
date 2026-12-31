@@ -461,6 +461,7 @@ def _collect_all_processes() -> list[dict[str, Any]]:
     )
     if rc != 0:
         return []
+    ncpu = max(1, os.cpu_count() or 1)
     rows: list[dict[str, Any]] = []
     seen_pids: set[int] = set()
     for line in out.splitlines():
@@ -470,7 +471,8 @@ def _collect_all_processes() -> list[dict[str, Any]]:
         try:
             pid = int(parts[0])
             mem_pct = float(parts[2])
-            cpu_pct = float(parts[3])
+            # Normalize Linux ps per-core %CPU to total CPU % (0-100%), matching Windows Task Manager
+            cpu_pct = round(min(100.0, float(parts[3]) / ncpu), 1)
             rss_mb = round(int(parts[4]) / 1024, 1)
         except ValueError:
             continue
@@ -713,7 +715,7 @@ def _group_processes_into_apps(rows: list[dict[str, Any]]) -> list[dict[str, Any
         else:
             g["pids"].append(pid)
             g["proc_count"] += 1
-            g["cpu_pct"] = round(g["cpu_pct"] + float(r["cpu_pct"]), 1)
+            g["cpu_pct"] = min(100.0, round(g["cpu_pct"] + float(r["cpu_pct"]), 1))
             g["rss_mb"] = round(g["rss_mb"] + float(r["rss_mb"]), 1)
             g["mem_pct"] = round(g["mem_pct"] + float(r["mem_pct"]), 1)
             g["gpu_pct"] = min(100, g["gpu_pct"] + int(r["gpu_pct"]))

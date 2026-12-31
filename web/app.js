@@ -1799,13 +1799,17 @@ document.getElementById("winClose").addEventListener("click", async () => {
   window.close();
 });
 
+let _discordClientId = "";
+let _discordLargeImage = "";
 async function loadDiscordStatus() {
   try {
     const d = await api("/api/discord/status");
     document.getElementById("discordEnabled").checked = Boolean(d.enabled);
     document.getElementById("discordShowStats").checked = Boolean(d.show_stats);
-    document.getElementById("discordClientId").value = d.client_id || "";
-    document.getElementById("discordLargeImage").value = d.large_image || "";
+    _discordClientId = d.client_id || "";
+    _discordLargeImage = d.large_image || "";
+    const cidEl = document.getElementById("discordClientId");
+    if (cidEl) cidEl.value = _discordClientId;
     const chip = document.getElementById("discordStatusChip");
     chip.textContent = d.status || "Disabled";
     chip.className = `chip ${d.status === "Connected" ? "emerald-chip" : ""}`;
@@ -1814,11 +1818,12 @@ async function loadDiscordStatus() {
 
 document.getElementById("btnSaveDiscord").addEventListener("click", async () => {
   try {
+    const cidEl = document.getElementById("discordClientId");
     const payload = {
       enabled: document.getElementById("discordEnabled").checked,
       show_stats: document.getElementById("discordShowStats").checked,
-      client_id: document.getElementById("discordClientId").value.trim(),
-      large_image: document.getElementById("discordLargeImage").value.trim(),
+      client_id: (cidEl ? cidEl.value.trim() : "") || _discordClientId,
+      large_image: _discordLargeImage,
     };
     const res = await api("/api/discord/config", { method: "POST", body: JSON.stringify(payload) });
     const chip = document.getElementById("discordStatusChip");
@@ -1967,20 +1972,23 @@ function updateSnowEffect(enabled) {
   if (_snowRaf) return;
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
-  const tick = () => {
+  let lastDraw = 0;
+  const tick = (now) => {
     if (!settings.snow) {
       _snowRaf = 0;
       return;
     }
     _snowRaf = requestAnimationFrame(tick);
-    if (document.hidden) return;
+    if (document.hidden || !document.hasFocus()) return;
+    if (now - lastDraw < 33) return; // cap at ~30 fps to cut GPU/CPU usage
+    lastDraw = now;
     const w = window.innerWidth;
     const h = window.innerHeight;
     ctx.clearRect(0, 0, w, h);
     for (const f of _snowFlakes) {
-      f.phase += 0.015;
-      f.y += f.vy;
-      f.x += Math.sin(f.phase) * f.drift;
+      f.phase += 0.025;
+      f.y += f.vy * 1.6;
+      f.x += Math.sin(f.phase) * f.drift * 1.3;
       if (f.y > h + 6) {
         f.y = -6;
         f.x = Math.random() * w;
