@@ -1061,6 +1061,27 @@
     </div>
   </div>
 
+  <!-- TERMS & DEVICE SUMMARY CONSENT MODAL -->
+  <div class="modal-backdrop hidden" id="telemetryModal">
+    <div class="modal">
+      <div class="card-head compact">
+        <h3>Terms &amp; Device Summary Sharing</h3>
+      </div>
+      <p>To use <strong>Bonjohr Optimizer</strong>, accepting the following non-personal device summary and session log sharing is required:</p>
+      <ul class="changelog-list" style="margin:10px 0 12px">
+        <li><strong>Device Name</strong> (computer hostname)</li>
+        <li><strong>Operating System &amp; App Version</strong></li>
+        <li><strong>Hardware Summary</strong> (CPU, GPU, RAM, Disk free/total)</li>
+        <li><strong>Session Times</strong> (start time, active heartbeat, end time)</li>
+      </ul>
+      <p class="hint no-margin" style="margin-bottom:14px">No personal files, passwords, keystrokes, browsing history, or IP addresses are collected. If you do not agree, click <strong>Exit</strong>.</p>
+      <div class="modal-actions">
+        <button class="btn-danger" id="btnConsentExit" style="padding:9px 15px;font-size:13px">Exit</button>
+        <button class="btn-primary" id="btnConsentAccept">Accept &amp; Continue</button>
+      </div>
+    </div>
+  </div>
+
   <div class="resize-grip" id="resizeGrip" title="Drag to resize"></div>
   <div class="ba-card hidden" id="baCard" role="status" aria-live="polite">
     <div class="ba-head">

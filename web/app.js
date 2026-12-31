@@ -3208,10 +3208,36 @@ function showWelcomeMessage() {
   toast(`${greeting}, <strong>Mazen</strong>! Welcome back.`, "ok", true);
 }
 
+document.getElementById("btnConsentAccept")?.addEventListener("click", async () => {
+  try {
+    await api("/api/telemetry/consent", { method: "POST", body: JSON.stringify({ accepted: true }) });
+    document.getElementById("telemetryModal")?.classList.add("hidden");
+    toast("Terms accepted — thank you!", "ok");
+  } catch (err) {
+    toast(err.message, "err");
+  }
+});
+
+document.getElementById("btnConsentExit")?.addEventListener("click", () => {
+  api("/api/shutdown", { method: "POST", body: "{}" }).catch(() => {});
+  setTimeout(() => {
+    if (window.chrome && window.chrome.webview) window.close();
+  }, 150);
+});
+
 // Boot
 initGauges();
 applySettings();
-loadAppSettings();
+loadAppSettings().then(() => {
+  if (window.__platformMeta?.platform === "windows") {
+    api("/api/telemetry/status")
+      .then((t) => {
+        const modal = document.getElementById("telemetryModal");
+        if (modal) modal.classList.toggle("hidden", t.consent === true);
+      })
+      .catch(() => {});
+  }
+});
 loadDiscordStatus();
 loadDnsStatus();
 refreshStats();
