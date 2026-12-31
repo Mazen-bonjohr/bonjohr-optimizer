@@ -2347,9 +2347,10 @@ function applyPlatformMeta(meta) {
     if (h2 && meta.health_card2_title) h2.textContent = meta.health_card2_title;
     if (chip && meta.health_card2_chip) chip.textContent = meta.health_card2_chip;
   }
-  if (twCards[3]) {
-    const h2 = twCards[3].querySelector("h2");
-    const chip = twCards[3].querySelector(".chip");
+  const ostreeCard = document.getElementById("hlOstreeCard");
+  if (ostreeCard) {
+    const h2 = ostreeCard.querySelector("h2");
+    const chip = ostreeCard.querySelector(".chip");
     if (h2 && meta.health_card3_title) h2.textContent = meta.health_card3_title;
     if (chip && meta.health_card3_chip) chip.textContent = meta.health_card3_chip;
   }
