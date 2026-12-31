@@ -1847,6 +1847,17 @@ document.getElementById("winClose").addEventListener("click", async () => {
   window.close();
 });
 
+// F6 shortcut to restart Bonjohr Optimizer (Windows WebView2 host)
+window.addEventListener("keydown", (e) => {
+  if (e.key === "F6" && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+    if (window.chrome && window.chrome.webview) {
+      e.preventDefault();
+      toast("Restarting Bonjohr Optimizer…", "info");
+      window.chrome.webview.postMessage("restart");
+    }
+  }
+});
+
 let _discordClientId = "";
 let _discordLargeImage = "";
 async function loadDiscordStatus() {
