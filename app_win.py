@@ -1749,6 +1749,192 @@ def execute_bloat_remove_job(job_id: str, app_ids: list[str]) -> None:
     finish_job(job_id, "done", {"removed": removed, "requested": len(valid)})
 
 
+# Safe, reversible Windows tweaks inspired by Chris Titus Tech winutil (no Defender/WU/WebView2 removal)
+_WIN_SAFE_SERVICES = ("DiagTrack", "dmwappushservice", "MapsBroker", "lfsvc", "SysMain")
+
+
+def _write_reg_dword(root, path: str, name: str, val: int) -> None:
+    with winreg.CreateKeyEx(root, path, 0, winreg.KEY_SET_VALUE) as k:
+        winreg.SetValueEx(k, name, 0, winreg.REG_DWORD, int(val))
+
+
+def _delete_reg_value(root, path: str, name: str) -> None:
+    try:
+        with winreg.OpenKey(root, path, 0, winreg.KEY_SET_VALUE) as k:
+            winreg.DeleteValue(k, name)
+    except OSError:
+        pass
+
+
+def _service_start_type(svc: str) -> str:
+    rc, out, _ = run_cmd(["sc", "qc", svc], timeout=4)
+    if rc == 0 and out:
+        m = re.search(r"START_TYPE\s*:\s*\d+\s+(\S+)", out)
+        if m:
+            return m.group(1).upper()
+    return ""
+
+
+def _clsid_classic_menu_enabled() -> bool:
+    if winreg is None:
+        return False
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32",
+            0,
+            winreg.KEY_READ,
+        ):
+            return True
+    except OSError:
+        return False
+
+
+def get_winutil_tweaks() -> list[dict[str, Any]]:
+    if winreg is None:
+        return []
+    hkcu = winreg.HKEY_CURRENT_USER
+    hklm = winreg.HKEY_LOCAL_MACHINE
+
+    telem = _read_reg_dword(hklm, r"SOFTWARE\Policies\Microsoft\Windows\DataCollection", "AllowTelemetry") == 0
+    activity = _read_reg_dword(hklm, r"SOFTWARE\Policies\Microsoft\Windows\System", "EnableActivityFeed") == 0
+    adv_off = _read_reg_dword(hkcu, r"Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo", "Enabled") == 0
+    loc_off = _read_reg_dword(hklm, r"SOFTWARE\Policies\Microsoft\Windows\LocationAndSensors", "DisableLocation") == 1
+    consumer = _read_reg_dword(hklm, r"SOFTWARE\Policies\Microsoft\Windows\CloudContent", "DisableWindowsConsumerFeatures") == 1
+    bing = _read_reg_dword(hkcu, r"Software\Policies\Microsoft\Windows\Explorer", "DisableSearchBoxSuggestions") == 1
+    gamedvr = (
+        _read_reg_dword(hkcu, r"System\GameConfigStore", "GameDVR_Enabled") == 0
+        or _read_reg_dword(hkcu, r"Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled") == 0
+    )
+    classic_menu = _clsid_classic_menu_enabled()
+    delivery_opt = _read_reg_dword(hklm, r"SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization", "DODownloadMode") == 0
+    svc_states = [_service_start_type(s) for s in _WIN_SAFE_SERVICES]
+    existing_svcs = [st for st in svc_states if st]
+    svc_manual = bool(existing_svcs) and all(st in ("DEMAND_START", "DISABLED") for st in existing_svcs)
+
+    return [
+        {"id": "disable_telemetry", "name": "Disable Telemetry", "desc": "Limits Windows diagnostic telemetry and disables DiagTrack data collection.", "enabled": telem, "needs_admin": True},
+        {"id": "disable_activity_history", "name": "Disable Activity History", "desc": "Stops Windows from logging and uploading your Activity Feed history.", "enabled": activity, "needs_admin": True},
+        {"id": "disable_advertising_location", "name": "Disable Advertising ID & Location", "desc": "Turns off personalized ads ID and system-wide location tracking.", "enabled": adv_off and loc_off, "needs_admin": True},
+        {"id": "disable_consumer_features", "name": "Disable Consumer Features", "desc": "Prevents Windows from auto-installing suggested promo apps.", "enabled": consumer, "needs_admin": True},
+        {"id": "disable_bing_search", "name": "Disable Bing Search in Start", "desc": "Makes Start Menu search faster and strictly local.", "enabled": bing, "needs_admin": False},
+        {"id": "disable_gamedvr", "name": "Disable GameDVR Recording", "desc": "Stops background screen capture to free CPU/GPU headroom in games.", "enabled": gamedvr, "needs_admin": False},
+        {"id": "classic_context_menu", "name": "Classic Right-Click Menu", "desc": "Restores the full fast Windows 10 context menu on Windows 11 (restarts Explorer).", "enabled": classic_menu, "needs_admin": False},
+        {"id": "disable_delivery_opt", "name": "Disable Delivery Optimization (P2P)", "desc": "Stops Windows from uploading updates to other PCs over your network.", "enabled": delivery_opt, "needs_admin": True},
+        {"id": "services_manual", "name": "Non-Essential Services to Manual", "desc": "Sets DiagTrack, dmwappushservice, MapsBroker, lfsvc & SysMain to Manual.", "enabled": svc_manual, "needs_admin": True},
+    ]
+
+
+def apply_winutil_tweak(tweak_id: str, enable: bool) -> tuple[bool, int, str]:
+    if winreg is None:
+        return False, 400, "Windows only."
+    hkcu = winreg.HKEY_CURRENT_USER
+    hklm = winreg.HKEY_LOCAL_MACHINE
+    try:
+        if tweak_id == "disable_telemetry":
+            if enable:
+                _write_reg_dword(hklm, r"SOFTWARE\Policies\Microsoft\Windows\DataCollection", "AllowTelemetry", 0)
+                run_cmd(["sc", "config", "DiagTrack", "start=", "disabled"], timeout=6)
+                run_cmd(["sc", "stop", "DiagTrack"], timeout=6)
+            else:
+                _delete_reg_value(hklm, r"SOFTWARE\Policies\Microsoft\Windows\DataCollection", "AllowTelemetry")
+                run_cmd(["sc", "config", "DiagTrack", "start=", "auto"], timeout=6)
+            return True, 200, f"Telemetry {'disabled' if enable else 'restored to default'}."
+
+        if tweak_id == "disable_activity_history":
+            path = r"SOFTWARE\Policies\Microsoft\Windows\System"
+            if enable:
+                _write_reg_dword(hklm, path, "EnableActivityFeed", 0)
+                _write_reg_dword(hklm, path, "PublishUserActivities", 0)
+                _write_reg_dword(hklm, path, "UploadUserActivities", 0)
+            else:
+                for n in ("EnableActivityFeed", "PublishUserActivities", "UploadUserActivities"):
+                    _delete_reg_value(hklm, path, n)
+            return True, 200, f"Activity History {'disabled' if enable else 'restored to default'}."
+
+        if tweak_id == "disable_advertising_location":
+            if enable:
+                _write_reg_dword(hkcu, r"Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo", "Enabled", 0)
+                _write_reg_dword(hklm, r"SOFTWARE\Policies\Microsoft\Windows\LocationAndSensors", "DisableLocation", 1)
+            else:
+                _write_reg_dword(hkcu, r"Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo", "Enabled", 1)
+                _delete_reg_value(hklm, r"SOFTWARE\Policies\Microsoft\Windows\LocationAndSensors", "DisableLocation")
+            return True, 200, f"Ads ID & Location {'disabled' if enable else 'restored to default'}."
+
+        if tweak_id == "disable_consumer_features":
+            path = r"SOFTWARE\Policies\Microsoft\Windows\CloudContent"
+            if enable:
+                _write_reg_dword(hklm, path, "DisableWindowsConsumerFeatures", 1)
+            else:
+                _delete_reg_value(hklm, path, "DisableWindowsConsumerFeatures")
+            return True, 200, f"Consumer Features {'disabled' if enable else 'restored to default'}."
+
+        if tweak_id == "disable_bing_search":
+            path = r"Software\Policies\Microsoft\Windows\Explorer"
+            if enable:
+                _write_reg_dword(hkcu, path, "DisableSearchBoxSuggestions", 1)
+            else:
+                _delete_reg_value(hkcu, path, "DisableSearchBoxSuggestions")
+            return True, 200, f"Bing Search {'disabled' if enable else 'restored to default'} (re-open Start or restart Explorer)."
+
+        if tweak_id == "disable_gamedvr":
+            if enable:
+                _write_reg_dword(hkcu, r"System\GameConfigStore", "GameDVR_Enabled", 0)
+                _write_reg_dword(hkcu, r"Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled", 0)
+            else:
+                _write_reg_dword(hkcu, r"System\GameConfigStore", "GameDVR_Enabled", 1)
+                _write_reg_dword(hkcu, r"Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled", 1)
+            return True, 200, f"GameDVR {'disabled' if enable else 're-enabled'}."
+
+        if tweak_id == "classic_context_menu":
+            clsid_base = r"Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}"
+            inproc = clsid_base + r"\InprocServer32"
+            if enable:
+                with winreg.CreateKeyEx(hkcu, inproc, 0, winreg.KEY_SET_VALUE) as k:
+                    winreg.SetValueEx(k, "", 0, winreg.REG_SZ, "")
+            else:
+                try:
+                    winreg.DeleteKey(hkcu, inproc)
+                except OSError:
+                    pass
+                try:
+                    winreg.DeleteKey(hkcu, clsid_base)
+                except OSError:
+                    pass
+            # Restart explorer gently so Windows 11 applies the new menu immediately
+            run_cmd(["cmd", "/c", "taskkill /f /im explorer.exe >nul 2>&1 & start explorer.exe"], timeout=10)
+            return True, 200, f"Classic context menu {'enabled' if enable else 'disabled'} (Explorer refreshed)."
+
+        if tweak_id == "disable_delivery_opt":
+            path = r"SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization"
+            if enable:
+                _write_reg_dword(hklm, path, "DODownloadMode", 0)
+            else:
+                _delete_reg_value(hklm, path, "DODownloadMode")
+            return True, 200, f"Delivery Optimization P2P {'disabled' if enable else 'restored to default'}."
+
+        if tweak_id == "services_manual":
+            target_mode = "demand" if enable else "auto"
+            changed = 0
+            for svc in _WIN_SAFE_SERVICES:
+                rc, _, _ = run_cmd(["sc", "config", svc, "start=", target_mode], timeout=6)
+                if rc == 0:
+                    changed += 1
+                    if enable:
+                        run_cmd(["sc", "stop", svc], timeout=6)
+            if changed == 0:
+                return False, 403, "Run Bonjohr Optimizer as Administrator to change Windows services."
+            return True, 200, f"Set {changed} service(s) to {target_mode.capitalize()}."
+
+        return False, 400, "Unknown tweak id."
+    except PermissionError:
+        return False, 403, "Run Bonjohr Optimizer as Administrator to apply this tweak."
+    except OSError as exc:
+        if getattr(exc, "winerror", 0) == 5:
+            return False, 403, "Run Bonjohr Optimizer as Administrator to apply this tweak."
+        return False, 500, str(exc)
+
+
 def get_runtimes_status() -> list[dict[str, Any]]:
     sys32 = Path(os.environ.get("WINDIR", r"C:\Windows")) / "System32"
     # 1. Visual C++ AIO (2010-2022)
@@ -3150,6 +3336,8 @@ class BonjohrWinHandler(BaseHTTPRequestHandler):
             self.send_json(check_updates())
         elif path == "/api/runtimes/status":
             self.send_json({"items": get_runtimes_status()})
+        elif path == "/api/tweaks/winutil":
+            self.send_json({"items": get_winutil_tweaks()})
         elif path == "/api/win/bloat/status":
             self.send_json({"items": get_win_bloat_status()})
         elif path == "/api/tweaks":
@@ -3207,6 +3395,11 @@ class BonjohrWinHandler(BaseHTTPRequestHandler):
             job_id = create_job(f"{'Deep ' if deep else ''}Uninstall {app_name}", cmd_preview)
             threading.Thread(target=execute_app_remove_job, args=(job_id, mgr, app_id, app_name, deep, [str(x) for x in leftover_paths]), daemon=True).start()
             self.send_json({"job_id": job_id})
+        elif path == "/api/tweaks/winutil":
+            tid = str(body.get("id", "")).strip()
+            enable = bool(body.get("enabled", False))
+            ok, code, msg = apply_winutil_tweak(tid, enable)
+            self.send_json({"ok": ok, "message": msg, "items": get_winutil_tweaks()} if ok else {"error": msg}, status=code)
         elif path == "/api/runtimes/install":
             rt_id = str(body.get("id", "")).strip()
             titles = {

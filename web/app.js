@@ -359,6 +359,7 @@ function switchView(view) {
     loadTweaks();
     loadHealth();
     loadHardwareSpecs();
+    if (window.__platformMeta?.platform === "windows") loadWinutilTweaks();
   }
   if (view === "settings") {
     loadAppSettings();
@@ -1541,6 +1542,53 @@ document.getElementById("btnGpuDriverCheck")?.addEventListener("click", () => {
   window.open("https://www.nvidia.com/Download/index.aspx", "_blank");
 });
 
+async function loadWinutilTweaks() {
+  const host = document.getElementById("winutilList");
+  if (!host || window.__platformMeta?.platform !== "windows") return;
+  try {
+    const data = await api("/api/tweaks/winutil");
+    const items = data.items || [];
+    host.innerHTML = items
+      .map(
+        (tw) => `<div class="setting-row toggle-row">
+          <div>
+            <strong style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">${escapeHtml(tw.name)}${tw.needs_admin ? `<span class="chip" style="font-size:10px;padding:1px 7px">Admin</span>` : ""}</strong>
+            <span>${escapeHtml(tw.desc)}</span>
+          </div>
+          <label class="switch" aria-label="Toggle ${escapeHtml(tw.name)}">
+            <input type="checkbox" data-winutil-id="${escapeHtml(tw.id)}" ${tw.enabled ? "checked" : ""} />
+            <span class="slider"></span>
+          </label>
+        </div>`
+      )
+      .join("");
+  } catch (err) {
+    host.innerHTML = `<div class="muted">Failed to load tweaks: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+document.getElementById("btnRefreshWinutil")?.addEventListener("click", loadWinutilTweaks);
+document.getElementById("winutilList")?.addEventListener("change", async (e) => {
+  const chk = e.target.closest("[data-winutil-id]");
+  if (!chk) return;
+  const id = chk.dataset.winutilId;
+  const enabled = chk.checked;
+  chk.disabled = true;
+  try {
+    const res = await api("/api/tweaks/winutil", {
+      method: "POST",
+      body: JSON.stringify({ id, enabled }),
+    });
+    toast(res.message || "Tweak updated!", "ok");
+    if (Array.isArray(res.items)) loadWinutilTweaks();
+  } catch (err) {
+    chk.checked = !enabled;
+    toast(err.message, "err");
+  } finally {
+    chk.disabled = false;
+  }
+});
+
 document.getElementById("btnRefreshHealth").addEventListener("click", () => {
   loadTweaks();
   loadHealth();
@@ -2262,6 +2310,10 @@ function applyPlatformMeta(meta) {
   // Windows-only Essential Runtimes section inside App Update
   const rtCard = document.getElementById("runtimesCard");
   if (rtCard) rtCard.classList.remove("hidden");
+
+  // Windows-only WinUtil Privacy & Gaming Tweaks section inside Tweaks & Health
+  const wuCard = document.getElementById("winutilCard");
+  if (wuCard) wuCard.classList.remove("hidden");
 
   // Windows-only Bloatware Remover section inside App Remove
   const bloatCard = document.getElementById("winBloatCard");
