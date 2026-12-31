@@ -42,17 +42,16 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = (BASE_DIR / "web").resolve()
 AUTH_TOKEN = secrets.token_urlsafe(24)
 
-APP_VERSION = "1.8.5"
-APP_VERSION_LABEL = "V1.8.5"
+APP_VERSION = "1.8.6"
+APP_VERSION_LABEL = "1.8.6"
 DEFAULT_GITHUB_REPO = "Mazen-bonjohr/bonjohr-optimizer"
 APP_CHANGELOG = [
-    "Check Updates now automatically downloads & stages new Windows updates immediately — shows a green ready message and enables Update Now once finished",
-    "Renamed Winget Apps tab to Apps and hid empty Chocolatey tab on Windows",
-    "Merged App Remove & App Update into a unified App Manager section with tabs and live update count badge",
-    "Kept gauge arc and needle hub ring synced with the active theme color instead of clashing pink at 85%+",
-    "Embedded requireAdministrator manifest in Bonjohr Optimizer.exe so it always runs as Administrator for every user automatically",
-    "Fixed Update Now & F6 restart race by waiting for the old process PID to exit before relaunching",
-    "Merged Exact Duplicate Files (SHA-256) inside the Orphan Leftovers tab in Storage & Tools",
+    "Fixed SMART disk health reading on Bazzite/Linux via built-in UDisks2 (no root/sudo or extra downloads needed)",
+    "Enabled F6 quick restart shortcut on Bazzite/Linux via POST /api/app/restart",
+    "Added Windows Antivirus (Microsoft Defender) card in Tweaks & Health with Quick/Full/Custom scans, definition updates, and System Health Score integration",
+    "Streamlined System Health Score by hiding Disk, GPU Temp, and Bazzite Services checks",
+    "Removed Ping Stability button (kept Benchmark Fastest DNS auto-switch)",
+    "Kept V prefix only on the version badge in Program Updates & GitHub",
 ]
 
 LOCALAPPDATA = Path(os.environ.get("LOCALAPPDATA") or (HOME / "AppData" / "Local"))
@@ -334,6 +333,12 @@ def get_cached(key: str, ttl: float, loader) -> Any:
     with _cache_lock:
         _static_cache[key] = {"ts": now, "val": val}
     return val
+
+
+def invalidate_cached(*keys: str) -> None:
+    with _cache_lock:
+        for k in keys:
+            _static_cache.pop(k, None)
 
 
 def read_meminfo() -> dict[str, int]:
@@ -1156,6 +1161,190 @@ def _get_health_uncached() -> dict[str, Any]:
 
 def get_health() -> dict[str, Any]:
     return get_cached("win_health", 30.0, _get_health_uncached)
+
+
+def _ps_quote(val: str) -> str:
+    return "'" + str(val).replace("'", "''") + "'"
+
+
+def _get_antivirus_status_uncached() -> dict[str, Any]:
+    is_admin = False
+    if os.name == "nt":
+        try:
+            is_admin = bool(ctypes.windll.shell32.IsUserAnAdmin())
+        except Exception:
+            pass
+    base: dict[str, Any] = {
+        "available": False,
+        "realtime_enabled": None,
+        "am_enabled": None,
+        "av_enabled": None,
+        "sig_version": "",
+        "sig_updated": "",
+        "sig_age_days": None,
+        "last_quick_scan": "",
+        "last_full_scan": "",
+        "engine_version": "",
+        "active_threats": 0,
+        "threats": [],
+        "is_admin": is_admin,
+        "error": "",
+    }
+    if os.name != "nt":
+        base["error"] = "Windows Defender is only available on Windows."
+        return base
+    ps_script = (
+        "$ErrorActionPreference = 'Stop'; "
+        "try { "
+        "$s = Get-MpComputerStatus; "
+        "$sigDate = if ($s.AntivirusSignatureLastUpdated) { $s.AntivirusSignatureLastUpdated.ToString('yyyy-MM-dd HH:mm') } else { '' }; "
+        "$qDate = if ($s.QuickScanEndTime) { $s.QuickScanEndTime.ToString('yyyy-MM-dd HH:mm') } else { '' }; "
+        "$fDate = if ($s.FullScanEndTime) { $s.FullScanEndTime.ToString('yyyy-MM-dd HH:mm') } else { '' }; "
+        "$threatMap = @{}; "
+        "$activeCount = 0; "
+        "try { "
+        "  foreach ($th in @(Get-MpThreat -ErrorAction SilentlyContinue)) { "
+        "    if ($th -and $th.ThreatID) { $threatMap[[string]$th.ThreatID] = $th } "
+        "    if ($th -and $th.IsActive) { $activeCount++ } "
+        "  } "
+        "} catch {} "
+        "$items = @(); "
+        "try { "
+        "  $dets = @(Get-MpThreatDetection -ErrorAction SilentlyContinue | Sort-Object InitialDetectionTime -Descending | Select-Object -First 10); "
+        "  foreach ($d in $dets) { "
+        "    $th = $threatMap[[string]$d.ThreatID]; "
+        "    $tName = if ($th -and $th.ThreatName) { [string]$th.ThreatName } else { \"Threat #$($d.ThreatID)\" }; "
+        "    $sevId = if ($th) { [int]$th.SeverityID } else { 0 }; "
+        "    $sev = switch ($sevId) { 5 { 'Severe' } 4 { 'High' } 2 { 'Moderate' } 1 { 'Low' } default { 'Unknown' } }; "
+        "    $isAct = if ($th) { [bool]$th.IsActive } else { -not [bool]$d.ActionSuccess }; "
+        "    $res = if ($d.Resources) { [string]($d.Resources -join ', ') } else { '' }; "
+        "    $dt = if ($d.InitialDetectionTime) { $d.InitialDetectionTime.ToString('yyyy-MM-dd HH:mm') } else { '' }; "
+        "    $act = if ($d.ActionSuccess) { 'Mitigated' } else { 'Action Needed' }; "
+        "    $items += [PSCustomObject]@{ name=$tName; severity=$sev; action=$act; time=$dt; path=$res; active=$isAct }; "
+        "  } "
+        "} catch {} "
+        "$out = [PSCustomObject]@{ "
+        "  available=$true; "
+        "  realtime_enabled=[bool]$s.RealTimeProtectionEnabled; "
+        "  am_enabled=[bool]$s.AMServiceEnabled; "
+        "  av_enabled=[bool]$s.AntivirusEnabled; "
+        "  sig_version=[string]$s.AntivirusSignatureVersion; "
+        "  sig_updated=$sigDate; "
+        "  sig_age_days=if ($s.AntivirusSignatureAge -ne $null -and $s.AntivirusSignatureAge -lt 10000) { [int]$s.AntivirusSignatureAge } else { $null }; "
+        "  last_quick_scan=$qDate; "
+        "  last_full_scan=$fDate; "
+        "  engine_version=[string]$s.AMEngineVersion; "
+        "  active_threats=[int]$activeCount; "
+        "  threats=@($items) "
+        "}; "
+        "$out | ConvertTo-Json -Depth 4 -Compress "
+        "} catch { "
+        "[PSCustomObject]@{ available=$false; error=$_.Exception.Message } | ConvertTo-Json -Compress "
+        "}"
+    )
+    rc, out, err = run_ps(ps_script, timeout=15)
+    if rc == 0 and out:
+        try:
+            data = json.loads(out)
+            if isinstance(data, dict):
+                base.update(data)
+                if not isinstance(base.get("threats"), list):
+                    base["threats"] = []
+                base["is_admin"] = is_admin
+                return base
+        except Exception:
+            pass
+    base["error"] = (err or out or "Windows Defender status unavailable").strip()
+    return base
+
+
+def get_antivirus_status(force: bool = False) -> dict[str, Any]:
+    if force:
+        invalidate_cached("win_av_status")
+    return get_cached("win_av_status", 30.0, _get_antivirus_status_uncached)
+
+
+def execute_av_scan_job(job_id: str, scan_type: str, custom_path: str = "") -> None:
+    if os.name != "nt":
+        append_job_log(job_id, "Windows Defender scans are only supported on Windows.")
+        finish_job(job_id, "error", {"error": "unsupported"})
+        return
+    if scan_type == "custom":
+        target = Path(custom_path.strip()).expanduser() if custom_path.strip() else None
+        if not target or not target.exists():
+            append_job_log(job_id, f"Invalid scan path: {custom_path!r}")
+            finish_job(job_id, "error", {"error": "invalid_path"})
+            return
+        ps_cmd = f"Start-MpScan -ScanType CustomScan -ScanPath {_ps_quote(str(target))}"
+        append_job_log(job_id, f"Starting Windows Defender Custom Scan on: {target}")
+        timeout = 900
+    elif scan_type == "full":
+        ps_cmd = "Start-MpScan -ScanType FullScan"
+        append_job_log(job_id, "Starting Windows Defender Full Scan (this can take a long time)...")
+        timeout = 3600
+    else:
+        scan_type = "quick"
+        ps_cmd = "Start-MpScan -ScanType QuickScan"
+        append_job_log(job_id, "Starting Windows Defender Quick Scan...")
+        timeout = 600
+    rc = run_cmd_streaming(
+        job_id,
+        ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd],
+        timeout=timeout,
+    )
+    invalidate_cached("win_av_status", "win_health")
+    status = get_antivirus_status(force=True)
+    threats = int(status.get("active_threats") or 0)
+    if rc == 0:
+        if threats > 0:
+            append_job_log(job_id, f"\nScan finished — WARNING: {threats} active threat(s) detected!")
+        else:
+            append_job_log(job_id, "\nScan finished — no active threats found.")
+        finish_job(job_id, "done", {"scan_type": scan_type, "active_threats": threats})
+    else:
+        append_job_log(job_id, f"\nScan exited with code {rc}.")
+        finish_job(job_id, "error", {"exit_code": rc, "active_threats": threats})
+
+
+def execute_av_update_job(job_id: str) -> None:
+    if os.name != "nt":
+        append_job_log(job_id, "Windows Defender updates are only supported on Windows.")
+        finish_job(job_id, "error", {"error": "unsupported"})
+        return
+    append_job_log(job_id, "Updating Windows Defender threat definitions...")
+    rc = run_cmd_streaming(
+        job_id,
+        ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "Update-MpSignature"],
+        timeout=180,
+    )
+    invalidate_cached("win_av_status", "win_health")
+    if rc == 0:
+        st = get_antivirus_status(force=True)
+        append_job_log(job_id, f"\nDefinitions updated (v{st.get('sig_version') or '?'}, {st.get('sig_updated') or 'just now'}).")
+        finish_job(job_id, "done", {"sig_version": st.get("sig_version", ""), "sig_updated": st.get("sig_updated", "")})
+    else:
+        append_job_log(job_id, f"\nDefinition update failed (exit code {rc}).")
+        finish_job(job_id, "error", {"exit_code": rc})
+
+
+def execute_av_enable_rtp_job(job_id: str) -> None:
+    if os.name != "nt":
+        append_job_log(job_id, "Windows Defender is only supported on Windows.")
+        finish_job(job_id, "error", {"error": "unsupported"})
+        return
+    append_job_log(job_id, "Enabling Windows Defender Real-Time Protection...")
+    rc = run_cmd_streaming(
+        job_id,
+        ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "Set-MpPreference -DisableRealtimeMonitoring $false"],
+        timeout=30,
+    )
+    invalidate_cached("win_av_status", "win_health")
+    if rc == 0:
+        append_job_log(job_id, "\nReal-Time Protection enabled.")
+        finish_job(job_id, "done", {"realtime_enabled": True})
+    else:
+        append_job_log(job_id, "\nCould not enable Real-Time Protection. Try running Bonjohr Optimizer as Administrator or enable it in Windows Security.")
+        finish_job(job_id, "error", {"exit_code": rc})
 
 
 def find_browser_cookie_files() -> tuple[list[tuple[str, Path]], list[str]]:
@@ -2634,7 +2823,7 @@ class AppSettings:
                 if tags:
                     tags.sort(key=_parse_version_tuple, reverse=True)
                     best = tags[0]
-                    best_label = f"V{best.lstrip('vV')}"
+                    best_label = best.lstrip("vV")
                     base["latest_version"] = best.lstrip("vV")
                     base["latest_label"] = best_label
                     if _parse_version_tuple(best) > _parse_version_tuple(APP_VERSION):
@@ -2663,7 +2852,7 @@ class AppSettings:
                 else:
                     raise http_exc
             latest = str(data.get("version") or data.get("tag_name") or "").strip()
-            latest_label = f"V{latest.lstrip('vV')}"
+            latest_label = latest.lstrip("vV")
             avail = _parse_version_tuple(latest) > _parse_version_tuple(APP_VERSION)
             base["latest_version"] = latest.lstrip("vV")
             base["latest_label"] = latest_label
@@ -3357,7 +3546,7 @@ def _download_and_extract_zip_update(job_id: str) -> tuple[Path, Path, str] | No
             return None
 
     latest_raw = str(data.get("version") or data.get("tag_name") or "").strip()
-    latest_label = f"V{latest_raw.lstrip('vV')}" if latest_raw else "latest"
+    latest_label = latest_raw.lstrip("vV") if latest_raw else "latest"
     if latest_raw and _parse_version_tuple(latest_raw) <= _parse_version_tuple(APP_VERSION):
         append_job_log(job_id, f"Already up to date — {APP_VERSION_LABEL}, no update needed.")
         finish_job(job_id, "done", {"restarting": False, "up_to_date": True})
@@ -3836,7 +4025,9 @@ class BonjohrWinHandler(BaseHTTPRequestHandler):
         self.wfile.write(content)
 
     def do_GET(self) -> None:
-        path = urllib.parse.urlparse(self.path).path
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        query = urllib.parse.parse_qs(parsed.query)
         if not path.startswith("/api/"):
             self.serve_static(path)
             return
@@ -3895,6 +4086,9 @@ class BonjohrWinHandler(BaseHTTPRequestHandler):
             self.send_json({"items": items, "total_human": format_bytes(sum(i["size_bytes"] for i in items))})
         elif path == "/api/health":
             self.send_json(get_health())
+        elif path == "/api/antivirus/status":
+            force = str((query.get("refresh") or [""])[0]).lower() in ("1", "true", "yes")
+            self.send_json(get_antivirus_status(force=force))
         elif path == "/api/cleanup/scan":
             self.send_json({"items": scan_cleanup()})
         elif path == "/api/apps":
@@ -4215,6 +4409,35 @@ class BonjohrWinHandler(BaseHTTPRequestHandler):
             cmd_label = "git pull --ff-only" if use_git else "GitHub release ZIP auto-updater"
             job_id = create_job("Update Bonjohr Optimizer", cmd_label)
             threading.Thread(target=execute_self_update_job, args=(job_id,), daemon=True).start()
+            self.send_json({"job_id": job_id})
+        elif path == "/api/antivirus/scan":
+            scan_type = str(body.get("type") or "quick").strip().lower()
+            if scan_type not in ("quick", "full", "custom"):
+                self.send_json({"error": "Invalid scan type"}, status=400)
+                return
+            custom_path = str(body.get("path") or "").strip()
+            if scan_type == "custom":
+                if not custom_path or not Path(custom_path).expanduser().exists():
+                    self.send_json({"error": "Please enter a valid folder or file path."}, status=400)
+                    return
+                label = "Defender Custom Scan"
+                cmd_label = f"Start-MpScan -ScanType CustomScan -ScanPath {custom_path}"
+            elif scan_type == "full":
+                label = "Defender Full Scan"
+                cmd_label = "Start-MpScan -ScanType FullScan"
+            else:
+                label = "Defender Quick Scan"
+                cmd_label = "Start-MpScan -ScanType QuickScan"
+            job_id = create_job(label, cmd_label)
+            threading.Thread(target=execute_av_scan_job, args=(job_id, scan_type, custom_path), daemon=True).start()
+            self.send_json({"job_id": job_id})
+        elif path == "/api/antivirus/update":
+            job_id = create_job("Update Defender Definitions", "Update-MpSignature")
+            threading.Thread(target=execute_av_update_job, args=(job_id,), daemon=True).start()
+            self.send_json({"job_id": job_id})
+        elif path == "/api/antivirus/enable-realtime":
+            job_id = create_job("Enable Defender Real-Time Protection", "Set-MpPreference -DisableRealtimeMonitoring $false")
+            threading.Thread(target=execute_av_enable_rtp_job, args=(job_id,), daemon=True).start()
             self.send_json({"job_id": job_id})
         else:
             self.send_json({"error": "Not found"}, status=404)

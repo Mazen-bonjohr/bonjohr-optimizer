@@ -37,7 +37,7 @@
         </div>
         <div>
           <div class="brand-name">BONJOHR <span>OPT</span></div>
-          <div class="brand-sub">Bazzite Optimizer · <span id="brandVersion">V1.8.5</span></div>
+          <div class="brand-sub">Bazzite Optimizer · <span id="brandVersion">1.8.6</span></div>
         </div>
       </div>
 
@@ -356,7 +356,6 @@
             <div class="btn-row">
               <span class="chip" id="dnsConnChip">DNS: —</span>
               <button class="btn-secondary" id="btnRepairNetwork">Repair Network</button>
-              <button class="btn-secondary" id="btnPingStability">Ping Stability</button>
               <button class="btn-secondary" id="btnBenchmarkDns">Benchmark Fastest</button>
               <button class="btn-primary" id="btnOptimizeInternet">Optimize Internet</button>
             </div>
@@ -644,6 +643,42 @@
           <div class="profile-grid" id="profileGrid"></div>
         </div>
 
+        <!-- Windows-only Antivirus (Microsoft Defender) -->
+        <div class="card hidden" id="winAntivirusCard">
+          <div class="card-head">
+            <div>
+              <h2>Antivirus &amp; Malware Scan</h2>
+              <p class="hint no-margin">Powered by built-in Microsoft Defender — scan for threats, update definitions, and feed status directly into System Health Score.</p>
+            </div>
+            <div class="btn-row">
+              <span class="chip" id="avStatusChip">Checking…</span>
+              <button class="btn-secondary" id="btnAvRefresh">Refresh</button>
+            </div>
+          </div>
+          <div class="kv-grid" style="margin-bottom:14px">
+            <div class="kv"><span>Real-Time Protection</span><strong id="avRtp">—</strong></div>
+            <div class="kv"><span>Definitions Updated</span><strong id="avSigUpdated">—</strong></div>
+            <div class="kv"><span>Active Threats</span><strong id="avActiveThreats">—</strong></div>
+            <div class="kv"><span>Last Quick Scan</span><strong id="avLastQuick">—</strong></div>
+          </div>
+          <div class="btn-row" style="flex-wrap:wrap;margin-bottom:12px">
+            <button class="btn-primary" id="btnAvQuickScan">Quick Scan</button>
+            <button class="btn-secondary" id="btnAvFullScan">Full Scan</button>
+            <button class="btn-secondary" id="btnAvUpdateDefs">Update Definitions</button>
+            <button class="btn-secondary hidden" id="btnAvEnableRtp">Enable Real-Time</button>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;margin-bottom:14px;flex-wrap:wrap">
+            <input type="text" id="avCustomPath" class="search-input" placeholder="Custom folder or file path (e.g. C:\Users\You\Downloads)" style="flex:1;min-width:220px" />
+            <button class="btn-secondary" id="btnAvCustomScan">Scan Path</button>
+          </div>
+          <div>
+            <div style="font-size:12px;color:var(--muted);margin-bottom:6px;font-weight:600">Recent Threat Detections</div>
+            <div id="avThreatsList" class="settings-rows">
+              <div class="muted" style="font-size:12.5px">Loading threat history…</div>
+            </div>
+          </div>
+        </div>
+
         <!-- Windows-only Safe Reversible Tweaks (from WinUtil) -->
         <div class="card hidden" id="winutilCard">
           <div class="card-head">
@@ -926,12 +961,12 @@
               </div>
               <div class="btn-row">
                 <span class="chip" id="githubStatusChip">GitHub: Not linked</span>
-                <span class="chip emerald-chip" id="appVersionBadge">V1.8.5</span>
+                <span class="chip emerald-chip" id="appVersionBadge">V1.8.6</span>
               </div>
             </div>
             <div class="update-box">
               <div class="update-status-row">
-                <strong id="appUpdateHeadline">Bonjohr Optimizer V1.8.5</strong>
+                <strong id="appUpdateHeadline">Bonjohr Optimizer 1.8.6</strong>
                 <div class="btn-row">
                   <button class="btn-secondary" id="btnCheckProgramUpdate">Check Updates</button>
                   <button class="btn-secondary" id="btnSyncGitHub">Sync</button>

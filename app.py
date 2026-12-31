@@ -33,17 +33,16 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = (BASE_DIR / "web").resolve()
 AUTH_TOKEN = secrets.token_urlsafe(24)
 
-APP_VERSION = "1.8.5"
-APP_VERSION_LABEL = "V1.8.5"
+APP_VERSION = "1.8.6"
+APP_VERSION_LABEL = "1.8.6"
 DEFAULT_GITHUB_REPO = "Mazen-bonjohr/bonjohr-optimizer"
 APP_CHANGELOG = [
-    "Check Updates now automatically downloads & stages new Windows updates immediately — shows a green ready message and enables Update Now once finished",
-    "Renamed Winget Apps tab to Apps and hid empty Chocolatey tab on Windows",
-    "Merged App Remove & App Update into a unified App Manager section with tabs and live update count badge",
-    "Kept gauge arc and needle hub ring synced with the active theme color instead of clashing pink at 85%+",
-    "Embedded requireAdministrator manifest in Bonjohr Optimizer.exe so it always runs as Administrator for every user automatically",
-    "Fixed Update Now & F6 restart race by waiting for the old process PID to exit before relaunching",
-    "Merged Exact Duplicate Files (SHA-256) inside the Orphan Leftovers tab in Storage & Tools",
+    "Fixed SMART disk health reading on Bazzite/Linux via built-in UDisks2 (no root/sudo or extra downloads needed)",
+    "Enabled F6 quick restart shortcut on Bazzite/Linux via POST /api/app/restart",
+    "Added Windows Antivirus (Microsoft Defender) card in Tweaks & Health with Quick/Full/Custom scans, definition updates, and System Health Score integration",
+    "Streamlined System Health Score by hiding Disk, GPU Temp, and Bazzite Services checks",
+    "Removed Ping Stability button (kept Benchmark Fastest DNS auto-switch)",
+    "Kept V prefix only on the version badge in Program Updates & GitHub",
 ]
 
 APP_CFG_PATH = HOME / ".config" / "bonjohr-optimizer" / "settings.json"
@@ -2371,7 +2370,7 @@ class AppSettings:
                 if tags:
                     tags.sort(key=_parse_version_tuple, reverse=True)
                     best = tags[0]
-                    best_label = f"V{best.lstrip('vV')}"
+                    best_label = best.lstrip("vV")
                     base["latest_version"] = best.lstrip("vV")
                     base["latest_label"] = best_label
                     if _parse_version_tuple(best) > _parse_version_tuple(APP_VERSION):
@@ -2405,7 +2404,7 @@ class AppSettings:
             if not latest:
                 base["message"] = "Update manifest did not contain a version field."
                 return base
-            latest_label = f"V{latest.lstrip('vV')}"
+            latest_label = latest.lstrip("vV")
             avail = _parse_version_tuple(latest) > _parse_version_tuple(APP_VERSION)
             base["latest_version"] = latest.lstrip("vV")
             base["latest_label"] = latest_label
@@ -2674,6 +2673,48 @@ def _find_linux_smartctl() -> str | None:
     return None
 
 
+def _find_linux_busctl() -> str | None:
+    for cand in ("/usr/bin/busctl", "/bin/busctl"):
+        if Path(cand).is_file():
+            return cand
+    return shutil.which("busctl")
+
+
+def _get_udisks2_drive_map(busctl_exe: str) -> dict[str, tuple[str, dict[str, Any]]]:
+    """Map block device name (e.g. 'sda', 'nvme0n1') -> (udisks2_drive_path, drive_interfaces)."""
+    rc, out, _ = run_cmd(
+        [
+            busctl_exe, "--json=short", "call",
+            "org.freedesktop.UDisks2",
+            "/org/freedesktop/UDisks2",
+            "org.freedesktop.DBus.ObjectManager",
+            "GetManagedObjects",
+        ],
+        timeout=8,
+    )
+    if rc != 0 or not out:
+        return {}
+    try:
+        payload = json.loads(out)
+        objects = (payload.get("data") or [{}])[0]
+        if not isinstance(objects, dict):
+            return {}
+        dev_to_drive: dict[str, tuple[str, dict[str, Any]]] = {}
+        for path, ifaces in objects.items():
+            if not path.startswith("/org/freedesktop/UDisks2/block_devices/"):
+                continue
+            blk = ifaces.get("org.freedesktop.UDisks2.Block") or {}
+            drive_path = (blk.get("Drive") or {}).get("data")
+            if not isinstance(drive_path, str) or not drive_path or drive_path == "/":
+                continue
+            drive_ifaces = objects.get(drive_path)
+            if isinstance(drive_ifaces, dict):
+                dev_to_drive[path.rsplit("/", 1)[-1]] = (drive_path, drive_ifaces)
+        return dev_to_drive
+    except Exception:
+        return {}
+
+
 def _read_nvme_hwmon_temp(dev_name: str) -> int | None:
     try:
         base = Path(f"/sys/block/{dev_name}/device")
@@ -2691,6 +2732,8 @@ def _read_nvme_hwmon_temp(dev_name: str) -> int | None:
 def _get_storage_health_uncached() -> dict[str, Any]:
     drives: list[dict[str, Any]] = []
     smartctl_exe = _find_linux_smartctl()
+    busctl_exe = _find_linux_busctl()
+    udisks_map: dict[str, tuple[str, dict[str, Any]]] | None = None
     is_root = hasattr(os, "geteuid") and os.geteuid() == 0
     rc, out, _ = run_cmd(["lsblk", "-J", "-d", "-o", "NAME,MODEL,SIZE,ROTA,TRAN"], timeout=6)
     if rc == 0 and out:
@@ -2769,6 +2812,113 @@ def _get_storage_health_uncached() -> dict[str, Any]:
                                         read_err = bad
                         except Exception:
                             pass
+
+                # Fallback to UDisks2 over D-Bus (works without root/sudo on Bazzite & Linux desktops)
+                if busctl_exe and (life_pct is None or power_hours is None or read_err is None):
+                    if udisks_map is None:
+                        udisks_map = _get_udisks2_drive_map(busctl_exe)
+                    entry = udisks_map.get(name)
+                    if entry:
+                        drive_path, drive_ifaces = entry
+                        nvme_props = drive_ifaces.get("org.freedesktop.UDisks2.NVMe.Controller")
+                        ata_props = drive_ifaces.get("org.freedesktop.UDisks2.Drive.Ata")
+                        if isinstance(nvme_props, dict):
+                            cw = (nvme_props.get("SmartCriticalWarning") or {}).get("data")
+                            if cw:
+                                health = "Unhealthy"
+                                perf_pct = min(perf_pct, 70)
+                            t_raw = (nvme_props.get("SmartTemperature") or {}).get("data")
+                            if isinstance(t_raw, (int, float)) and 200 < t_raw < 400:
+                                temp_c = int(round(t_raw - 273.15))
+                            poh = (nvme_props.get("SmartPowerOnHours") or {}).get("data")
+                            if power_hours is None and isinstance(poh, (int, float)) and poh >= 0:
+                                power_hours = int(poh)
+                            rc3, a_out, _ = run_cmd(
+                                [
+                                    busctl_exe, "--json=short", "call",
+                                    "org.freedesktop.UDisks2", drive_path,
+                                    "org.freedesktop.UDisks2.NVMe.Controller",
+                                    "SmartGetAttributes", "a{sv}", "0",
+                                ],
+                                timeout=8,
+                            )
+                            if rc3 == 0 and a_out:
+                                try:
+                                    attrs = (json.loads(a_out).get("data") or [{}])[0]
+                                    if isinstance(attrs, dict):
+                                        tdw = (attrs.get("total_data_written") or {}).get("data")
+                                        if tbw_gb is None and isinstance(tdw, (int, float)) and tdw >= 0:
+                                            tbw_gb = round(float(tdw) / (1024 ** 3), 1)
+                                        pu = (attrs.get("percent_used") or {}).get("data")
+                                        if life_pct is None and isinstance(pu, (int, float)):
+                                            life_pct = max(0, min(100, 100 - int(pu)))
+                                            source = "udisks2"
+                                        me = (attrs.get("media_errors") or {}).get("data")
+                                        if read_err is None and isinstance(me, (int, float)) and me >= 0:
+                                            me_i = int(me)
+                                            read_err = me_i
+                                            if me_i > 0:
+                                                perf_pct = max(10, perf_pct - min(60, me_i * 10))
+                                except Exception:
+                                    pass
+                        elif isinstance(ata_props, dict):
+                            if (ata_props.get("SmartFailing") or {}).get("data") is True:
+                                health = "Unhealthy"
+                                perf_pct = min(perf_pct, 70)
+                            t_raw = (ata_props.get("SmartTemperature") or {}).get("data")
+                            if temp_c is None and isinstance(t_raw, (int, float)) and 200 < t_raw < 400:
+                                temp_c = int(round(t_raw - 273.15))
+                            pos = (ata_props.get("SmartPowerOnSeconds") or {}).get("data")
+                            if power_hours is None and isinstance(pos, (int, float)) and pos >= 0:
+                                power_hours = int(pos // 3600)
+                            n_bad = (ata_props.get("SmartNumBadSectors") or {}).get("data")
+                            rc3, a_out, _ = run_cmd(
+                                [
+                                    busctl_exe, "--json=short", "call",
+                                    "org.freedesktop.UDisks2", drive_path,
+                                    "org.freedesktop.UDisks2.Drive.Ata",
+                                    "SmartGetAttributes", "a{sv}", "0",
+                                ],
+                                timeout=8,
+                            )
+                            table: list[Any] = []
+                            if rc3 == 0 and a_out:
+                                try:
+                                    parsed = (json.loads(a_out).get("data") or [[]])[0]
+                                    if isinstance(parsed, list):
+                                        table = parsed
+                                except Exception:
+                                    pass
+                            bad = 0
+                            has_bad_attr = False
+                            for row in table:
+                                if not isinstance(row, list) or len(row) < 7:
+                                    continue
+                                aid, _, _, a_val, _, _, a_pretty = row[:7]
+                                if aid in (5, 197, 198) and isinstance(a_pretty, (int, float)):
+                                    has_bad_attr = True
+                                    bad += max(0, int(a_pretty))
+                            if life_pct is None and media != "HDD":
+                                for row in table:
+                                    if not isinstance(row, list) or len(row) < 7:
+                                        continue
+                                    aid, _, _, a_val, _, _, a_pretty = row[:7]
+                                    if aid in (202, 231, 177, 233) and isinstance(a_val, int):
+                                        if aid == 202 and isinstance(a_pretty, (int, float)) and 0 <= int(a_pretty) <= 100:
+                                            life_pct = max(0, min(100, 100 - int(a_pretty)))
+                                        else:
+                                            life_pct = max(0, min(100, a_val))
+                                        source = "udisks2"
+                                        break
+                            if life_pct is None and table:
+                                life_pct = max(0, 100 - min(100, bad * 5))
+                                perf_pct = max(20, 100 - min(80, bad * 4))
+                                source = "udisks2"
+                            if read_err is None:
+                                if has_bad_attr:
+                                    read_err = bad
+                                elif isinstance(n_bad, (int, float)) and n_bad >= 0:
+                                    read_err = int(n_bad)
 
                 drives.append({
                     "name": str(dev.get("model") or f"/dev/{name}").strip(),
@@ -3081,6 +3231,35 @@ def scan_orphan_leftovers() -> list[dict[str, Any]]:
         orphans.append({"id": eid, "path": str(entry), "size_bytes": sz, "size_human": format_bytes(sz)})
     orphans.sort(key=lambda x: x["size_bytes"], reverse=True)
     return orphans
+
+
+def _relaunch_app(server: Any = None, delay: float = 0.35) -> None:
+    def _worker() -> None:
+        if delay > 0:
+            time.sleep(delay)
+        launcher = str((BASE_DIR / "launch.sh").resolve())
+        old_pid = str(os.getpid())
+        # Spawn detached restart helper BEFORE closing windows so trap cleanup cannot kill it;
+        # wait for this process PID to exit to avoid restart races.
+        subprocess.Popen(
+            [
+                "bash", "-c",
+                'for _ in $(seq 1 40); do kill -0 "$2" 2>/dev/null || break; sleep 0.1; done; exec "$1" --restart',
+                "_", launcher, old_pid,
+            ],
+            start_new_session=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=os.environ.copy(),
+        )
+        time.sleep(0.15)
+        _discord_rpc.close()
+        _stop_tray_helper()
+        _close_app_windows()
+        if server is not None:
+            server.shutdown()
+    threading.Thread(target=_worker, daemon=True).start()
 
 
 def execute_self_update_job(job_id: str) -> None:
@@ -3783,6 +3962,10 @@ class BonjohrHandler(BaseHTTPRequestHandler):
             job_id = create_job("Update Bonjohr Optimizer", "git pull --ff-only")
             threading.Thread(target=execute_self_update_job, args=(job_id,), daemon=True).start()
             self.send_json({"job_id": job_id})
+
+        elif path == "/api/app/restart":
+            self.send_json({"ok": True, "restarting": True})
+            _relaunch_app(server=self.server)
         else:
             self.send_json({"error": "Not found"}, status=404)
 

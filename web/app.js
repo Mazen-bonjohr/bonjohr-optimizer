@@ -388,7 +388,10 @@ function switchView(view) {
     loadTweaks();
     loadHealth();
     loadHardwareSpecs();
-    if (window.__platformMeta?.platform === "windows") loadWinutilTweaks();
+    if (window.__platformMeta?.platform === "windows") {
+      loadWinutilTweaks();
+      loadAntivirusStatus();
+    }
   }
   if (view === "settings") {
     loadAppSettings();
@@ -1046,6 +1049,7 @@ let _hsDnsPreset = "";
 let _hsDnsLabel = "";
 let _hsJunkBytes = null;
 let _hsOsHealth = null; // { ok: boolean, label: string }
+let _hsAntivirus = null; // Windows Defender status payload
 let _lastHealthScore = null;
 let _fixAllRunning = false;
 
@@ -1089,6 +1093,12 @@ function updateHsFromCleanup(items) {
 function refreshHsBackground() {
   api("/api/health").then(updateHsFromHealth).catch(() => {});
   api("/api/cleanup/scan").then((d) => updateHsFromCleanup(d.items)).catch(() => {});
+  if (window.__platformMeta?.platform === "windows") {
+    api("/api/antivirus/status").then((av) => {
+      _hsAntivirus = av;
+      if (lastStats) renderHealthScore(lastStats);
+    }).catch(() => {});
+  }
 }
 
 function renderHealthScore(s) {
@@ -1134,28 +1144,35 @@ function renderHealthScore(s) {
     }
   }
 
-  // 4. Disk Space (-20 if >=90%, -8 if >=80%)
-  const diskPct = Number(s.disk?.used_pct || 0);
-  if (diskPct >= 90) { score -= 20; chips.push({ t: `Disk ${diskPct.toFixed(0)}% (Low Free)`, c: "", nav: "storage" }); }
-  else if (diskPct >= 80) { score -= 8; chips.push({ t: `Disk ${diskPct.toFixed(0)}%`, c: "", nav: "storage" }); }
-  else if (diskPct > 0) { chips.push({ t: `Disk ${diskPct.toFixed(0)}% ✓`, c: "emerald-chip", nav: "storage" }); }
-
-  // 5. GPU Temp (-15 if >=85°C)
-  const gpuTemp = Number(s.gpu?.temp_c || 0);
-  if (gpuTemp >= 85) { score -= 15; chips.push({ t: `GPU ${gpuTemp}°C (Hot)`, c: "", nav: "tweaks" }); }
-  else if (gpuTemp > 0) { chips.push({ t: `GPU ${gpuTemp}°C ✓`, c: "emerald-chip", nav: "tweaks" }); }
-
-  // 6. OS Health (-15 if failed services on Bazzite or Defender off on Windows)
-  if (_hsOsHealth) {
-    if (_hsOsHealth.ok) {
-      chips.push({ t: _hsOsHealth.label, c: "emerald-chip", nav: "tweaks" });
-    } else {
-      score -= 15;
-      chips.push({ t: _hsOsHealth.label, c: "", nav: "tweaks" });
+  // 4. Antivirus (Windows only; Disk, GPU Temp, and Bazzite Services checks hidden)
+  const isWinHs = window.__platformMeta?.platform === "windows";
+  if (isWinHs) {
+    if (_hsAntivirus && _hsAntivirus.available) {
+      const activeThreats = Number(_hsAntivirus.active_threats || 0);
+      const sigAge = typeof _hsAntivirus.sig_age_days === "number" ? _hsAntivirus.sig_age_days : null;
+      if (activeThreats > 0) {
+        score -= 20;
+        chips.push({ t: `${activeThreats} Threat${activeThreats === 1 ? "" : "s"} Found`, c: "", nav: "tweaks", focus: "winAntivirusCard" });
+      } else if (_hsAntivirus.realtime_enabled === false) {
+        score -= 15;
+        chips.push({ t: "Defender Off", c: "", nav: "tweaks", focus: "winAntivirusCard" });
+      } else if (sigAge !== null && sigAge > 7) {
+        score -= 10;
+        chips.push({ t: `AV Defs Outdated (${sigAge}d)`, c: "", nav: "tweaks", focus: "winAntivirusCard" });
+      } else if (_hsAntivirus.realtime_enabled === true) {
+        chips.push({ t: "Defender Protected ✓", c: "emerald-chip", nav: "tweaks", focus: "winAntivirusCard" });
+      }
+    } else if (_hsOsHealth) {
+      if (_hsOsHealth.ok) {
+        chips.push({ t: _hsOsHealth.label, c: "emerald-chip", nav: "tweaks" });
+      } else {
+        score -= 15;
+        chips.push({ t: _hsOsHealth.label, c: "", nav: "tweaks" });
+      }
     }
   }
 
-  // 7. Pending App Updates (-3 each, max -15)
+  // 5. Pending App Updates (-3 each, max -15)
   if (_hsUpdateCount > 0) {
     score -= Math.min(15, _hsUpdateCount * 3);
     chips.push({ t: `${_hsUpdateCount} update${_hsUpdateCount === 1 ? "" : "s"}`, c: "", nav: "updates" });
@@ -1170,7 +1187,7 @@ function renderHealthScore(s) {
   lbl.textContent = score >= 80 ? "Optimal" : score >= 55 ? "Good" : "Needs Attention";
   lbl.className = `chip ${score >= 80 ? "emerald-chip" : ""}`;
   chipsHost.innerHTML = chips
-    .map((ch) => `<span class="chip ${ch.c}" data-hs-nav="${ch.nav}" title="Open ${escapeHtml(ch.nav)}">${escapeHtml(ch.t)}</span>`)
+    .map((ch) => `<span class="chip ${ch.c}" data-hs-nav="${ch.nav}"${ch.focus ? ` data-hs-focus="${ch.focus}"` : ""} title="Open ${escapeHtml(ch.nav)}">${escapeHtml(ch.t)}</span>`)
     .join("");
 
   _lastHealthScore = score;
@@ -1184,7 +1201,14 @@ function renderHealthScore(s) {
 
 document.getElementById("hsChips")?.addEventListener("click", (e) => {
   const chip = e.target.closest("[data-hs-nav]");
-  if (chip?.dataset.hsNav) switchView(chip.dataset.hsNav);
+  if (chip?.dataset.hsNav) {
+    switchView(chip.dataset.hsNav);
+    if (chip.dataset.hsFocus) {
+      setTimeout(() => {
+        document.getElementById(chip.dataset.hsFocus)?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 120);
+    }
+  }
 });
 
 document.getElementById("btnFixAll")?.addEventListener("click", async () => {
@@ -1208,15 +1232,29 @@ document.getElementById("btnFixAll")?.addEventListener("click", async () => {
     let freedHuman = "0 B";
     await new Promise((resolve) => pollJob(clRes.job_id, (job) => { freedHuman = job?.result?.freed_human || freedHuman; resolve(); }));
     await new Promise((resolve) => pollJob(gmRes.job_id, () => resolve()));
+    let avUpdatedLabel = null;
+    if (isWin && _hsAntivirus && _hsAntivirus.available && typeof _hsAntivirus.sig_age_days === "number" && _hsAntivirus.sig_age_days > 7) {
+      try {
+        const avRes = await api("/api/antivirus/update", { method: "POST", body: "{}" });
+        await new Promise((resolve) => pollJob(avRes.job_id, (job) => {
+          avUpdatedLabel = job?.status === "done" ? "Updated ✓" : "Update failed";
+          resolve();
+        }));
+      } catch {
+        avUpdatedLabel = "Update failed";
+      }
+    }
     refreshHsBackground();
     await refreshStats();
     const afterRam = lastStats?.memory?.used_pct ?? beforeRam;
-    showBeforeAfter("Fix All Optimization Complete", [
+    const summaryRows = [
       { label: "RAM Usage", value: `${beforeRam.toFixed(1)}% → ${afterRam.toFixed(1)}%` },
       { label: "Temp Freed", value: freedHuman },
       { label: "Power Plan", value: isWin ? "Ultimate Performance" : "Gaming Performance" },
       { label: "DNS Cache", value: "Flushed ✓" },
-    ]);
+    ];
+    if (avUpdatedLabel) summaryRows.push({ label: "AV Definitions", value: avUpdatedLabel });
+    showBeforeAfter("Fix All Optimization Complete", summaryRows);
     toast("Fix All finished!", "ok");
   } catch (err) {
     toast(`Fix All error: ${err.message}`, "err");
@@ -1639,6 +1677,114 @@ document.getElementById("btnRefreshHealth").addEventListener("click", () => {
   loadTweaks();
   loadHealth();
   loadHardwareSpecs();
+  if (window.__platformMeta?.platform === "windows") loadAntivirusStatus(true);
+});
+
+let _avBusy = false;
+function setAvButtonsDisabled(disabled) {
+  ["btnAvQuickScan", "btnAvFullScan", "btnAvUpdateDefs", "btnAvCustomScan", "btnAvEnableRtp"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.disabled = disabled;
+  });
+}
+
+async function loadAntivirusStatus(force = false) {
+  if (window.__platformMeta?.platform !== "windows") return;
+  const chip = document.getElementById("avStatusChip");
+  const rtpEl = document.getElementById("avRtp");
+  const sigEl = document.getElementById("avSigUpdated");
+  const thrEl = document.getElementById("avActiveThreats");
+  const qEl = document.getElementById("avLastQuick");
+  const listEl = document.getElementById("avThreatsList");
+  const enableBtn = document.getElementById("btnAvEnableRtp");
+  if (!chip || !rtpEl || !sigEl || !thrEl || !qEl || !listEl) return;
+  try {
+    const d = await api(`/api/antivirus/status${force ? "?refresh=1" : ""}`);
+    _hsAntivirus = d;
+    if (lastStats) renderHealthScore(lastStats);
+    if (!d.available) {
+      chip.textContent = "Unavailable";
+      chip.className = "chip";
+      rtpEl.textContent = "N/A";
+      sigEl.textContent = "—";
+      thrEl.textContent = "—";
+      qEl.textContent = "—";
+      if (enableBtn) enableBtn.classList.add("hidden");
+      listEl.innerHTML = `<div class="muted" style="font-size:12.5px">${escapeHtml(d.error || "Microsoft Defender is unavailable on this system.")}</div>`;
+      return;
+    }
+    const active = Number(d.active_threats || 0);
+    const sigAge = typeof d.sig_age_days === "number" ? d.sig_age_days : null;
+    const isProtected = d.realtime_enabled === true && active === 0 && (sigAge === null || sigAge <= 7);
+    chip.textContent = active > 0
+      ? `${active} Threat${active === 1 ? "" : "s"}`
+      : (d.realtime_enabled === false ? "Protection Off" : (sigAge !== null && sigAge > 7 ? "Defs Outdated" : "Protected"));
+    chip.className = `chip ${isProtected ? "emerald-chip" : ""}`;
+    rtpEl.textContent = d.realtime_enabled === true ? "On" : (d.realtime_enabled === false ? "Off" : "Unknown");
+    rtpEl.style.color = d.realtime_enabled === true ? "#10b981" : "#fb7185";
+    sigEl.textContent = d.sig_updated
+      ? `${d.sig_updated}${sigAge !== null ? ` (${sigAge}d ago)` : ""}`
+      : (d.sig_version ? `v${d.sig_version}` : "—");
+    sigEl.style.color = sigAge !== null && sigAge > 7 ? "#f59e0b" : "";
+    thrEl.textContent = String(active);
+    thrEl.style.color = active > 0 ? "#fb7185" : "#10b981";
+    qEl.textContent = d.last_quick_scan || "Never";
+    if (enableBtn) enableBtn.classList.toggle("hidden", d.realtime_enabled !== false);
+    const threats = Array.isArray(d.threats) ? d.threats : [];
+    if (!threats.length) {
+      listEl.innerHTML = `<div class="muted" style="font-size:12.5px">No recent threats detected.</div>`;
+    } else {
+      listEl.innerHTML = threats.map((t) => {
+        const badgeColor = t.active ? "#fb7185" : "#10b981";
+        return `<div class="setting-row" style="align-items:flex-start;gap:12px">
+          <div style="min-width:0;flex:1">
+            <strong style="display:block;font-size:13px">${escapeHtml(t.name || "Unknown threat")}</strong>
+            <span class="muted" style="font-size:11.5px;display:block;word-break:break-all">${escapeHtml([t.severity, t.time, t.path].filter(Boolean).join(" · "))}</span>
+          </div>
+          <span class="chip" style="color:${badgeColor};border-color:${badgeColor}55;background:${badgeColor}18;flex-shrink:0">${escapeHtml(t.active ? "Active" : (t.action || "Mitigated"))}</span>
+        </div>`;
+      }).join("");
+    }
+  } catch (err) {
+    chip.textContent = "Error";
+    chip.className = "chip";
+    listEl.innerHTML = `<div class="muted" style="font-size:12.5px">Failed to load Defender status: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+async function runAvJob(endpoint, payload, startMsg) {
+  if (_avBusy) return;
+  _avBusy = true;
+  setAvButtonsDisabled(true);
+  toast(startMsg, "info");
+  try {
+    const res = await api(endpoint, { method: "POST", body: JSON.stringify(payload || {}) });
+    await new Promise((resolve) => pollJob(res.job_id, (job) => {
+      if (job?.status === "done") toast(`${job.title} completed!`, "ok");
+      else toast(`${job?.title || "Operation"} finished with errors.`, "err");
+      resolve();
+    }));
+    await loadAntivirusStatus(true);
+  } catch (err) {
+    toast(`Antivirus error: ${err.message}`, "err");
+  } finally {
+    _avBusy = false;
+    setAvButtonsDisabled(false);
+  }
+}
+
+document.getElementById("btnAvRefresh")?.addEventListener("click", () => loadAntivirusStatus(true));
+document.getElementById("btnAvQuickScan")?.addEventListener("click", () => runAvJob("/api/antivirus/scan", { type: "quick" }, "Starting Defender Quick Scan…"));
+document.getElementById("btnAvFullScan")?.addEventListener("click", () => runAvJob("/api/antivirus/scan", { type: "full" }, "Starting Defender Full Scan…"));
+document.getElementById("btnAvUpdateDefs")?.addEventListener("click", () => runAvJob("/api/antivirus/update", {}, "Updating Defender definitions…"));
+document.getElementById("btnAvEnableRtp")?.addEventListener("click", () => runAvJob("/api/antivirus/enable-realtime", {}, "Enabling Real-Time Protection…"));
+document.getElementById("btnAvCustomScan")?.addEventListener("click", () => {
+  const path = (document.getElementById("avCustomPath")?.value || "").trim();
+  if (!path) {
+    toast("Enter a folder or file path to scan.", "warn");
+    return;
+  }
+  runAvJob("/api/antivirus/scan", { type: "custom", path }, `Scanning ${path}…`);
 });
 
 document.getElementById("appSectionTabs")?.addEventListener("click", (e) => {
@@ -1899,13 +2045,21 @@ document.getElementById("winClose").addEventListener("click", async () => {
   window.close();
 });
 
-// F6 shortcut to restart Bonjohr Optimizer (Windows WebView2 host)
+// F6 shortcut to restart Bonjohr Optimizer (Windows WebView2 & Bazzite/Linux)
+let _restartingApp = false;
 window.addEventListener("keydown", (e) => {
   if (e.key === "F6" && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+    e.preventDefault();
+    if (_restartingApp) return;
+    _restartingApp = true;
+    toast("Restarting Bonjohr Optimizer…", "info");
     if (window.chrome && window.chrome.webview) {
-      e.preventDefault();
-      toast("Restarting Bonjohr Optimizer…", "info");
       window.chrome.webview.postMessage("restart");
+    } else {
+      api("/api/app/restart", { method: "POST", body: "{}" }).catch((err) => {
+        _restartingApp = false;
+        toast(`Failed to restart: ${err?.message || "unknown error"}`, "err");
+      });
     }
   }
 });
@@ -2313,7 +2467,7 @@ function applyPlatformMeta(meta) {
   VIEW_META.startup[1] = meta.startup_sub || VIEW_META.startup[1];
   const sub = document.querySelector(".brand-sub");
   if (sub) {
-    const ver = document.getElementById("brandVersion")?.textContent || "V1.8.5";
+    const ver = document.getElementById("brandVersion")?.textContent || "1.8.6";
     sub.innerHTML = `${escapeHtml(meta.brand_sub || "Windows Optimizer")} · <span id="brandVersion">${escapeHtml(ver)}</span>`;
   }
   const autostartStrong = document.querySelector("#setAutostart")?.closest(".setting-row")?.querySelector("strong");
@@ -2380,6 +2534,9 @@ function applyPlatformMeta(meta) {
   // Windows-only WinUtil Privacy & Gaming Tweaks section inside Tweaks & Health
   const wuCard = document.getElementById("winutilCard");
   if (wuCard) wuCard.classList.remove("hidden");
+
+  const avCard = document.getElementById("winAntivirusCard");
+  if (avCard) avCard.classList.remove("hidden");
 
   // Windows-only Bloatware Remover section inside App Remove
   const bloatCard = document.getElementById("winBloatCard");
@@ -2469,9 +2626,10 @@ async function loadAppSettings() {
         }
       }
     }
-    const verLabel = s.app_version_label || "V1.8.5";
+    const verLabel = s.app_version_label || "1.8.6";
+    const withV = (v) => (v && !/^[vV]/.test(v) ? `V${v}` : v);
     document.getElementById("brandVersion").textContent = verLabel;
-    document.getElementById("appVersionBadge").textContent = verLabel;
+    document.getElementById("appVersionBadge").textContent = withV(verLabel);
     document.getElementById("appUpdateHeadline").textContent = `Bonjohr Optimizer ${verLabel}`;
     document.getElementById("setAutostart").checked = Boolean(s.autostart_enabled);
     const trayChk = document.getElementById("setCloseToTray");
@@ -2639,7 +2797,8 @@ document.getElementById("btnCheckProgramUpdate").addEventListener("click", async
   setUpdateMsg("Checking for updates…");
   try {
     const res = await api("/api/app/update-check");
-    badge.textContent = res.update_available ? `${res.current_label} → ${res.latest_label}` : res.current_label;
+    const withV = (v) => (v && !/^[vV]/.test(v) ? `V${v}` : v);
+    badge.textContent = res.update_available ? `${withV(res.current_label)} → ${withV(res.latest_label)}` : withV(res.current_label);
     if (!res.update_available) {
       syncSelfUpdateButton("You are already on the latest version.");
       setUpdateMsg(res.message || `Version ${res.current_label} installed.`);
@@ -2918,7 +3077,7 @@ async function loadDiskHealth() {
           <div class="card-head compact" style="margin-bottom:0;align-items:flex-start">
             <div>
               <h3 style="margin:0;font-size:14.5px">${escapeHtml(d.name)}</h3>
-              <div class="muted" style="font-size:11.5px;margin-top:2px">${escapeHtml([d.media, d.bus, d.size_gb ? `${d.size_gb} GB` : "", d.source === "smartctl" ? "SMART" : ""].filter(Boolean).join(" · "))}</div>
+              <div class="muted" style="font-size:11.5px;margin-top:2px">${escapeHtml([d.media, d.bus, d.size_gb ? `${d.size_gb} GB` : "", (d.source === "smartctl" || d.source === "udisks2") ? "SMART" : ""].filter(Boolean).join(" · "))}</div>
             </div>
             <span class="chip" style="color:${tColor};border-color:${tColor}55;background:${tColor}18;font-family:var(--mono);font-weight:700">${d.temp_c !== null ? `${d.temp_c}°C` : "—"}</span>
           </div>
@@ -2970,33 +3129,6 @@ document.getElementById("btnRepairNetwork")?.addEventListener("click", async () 
   } catch (err) {
     btn.disabled = false;
     btn.textContent = "Repair Network";
-    toast(err.message, "err");
-  }
-});
-
-document.getElementById("btnPingStability")?.addEventListener("click", async () => {
-  const btn = document.getElementById("btnPingStability");
-  btn.disabled = true;
-  btn.textContent = "Testing…";
-  try {
-    const res = await api("/api/network/stability", { method: "POST", body: "{}" });
-    pollJob(res.job_id, (job) => {
-      btn.disabled = false;
-      btn.textContent = "Ping Stability";
-      const r = job?.result || {};
-      const fmtRow = (x) =>
-        x && x.avg_ms !== null
-          ? `${x.avg_ms} ms · jitter ${x.jitter_ms} ms · ${x.loss_pct}% loss`
-          : `Timeout · ${x?.loss_pct ?? 100}% loss`;
-      showBeforeAfter("Ping Stability Test (10 packets)", [
-        { label: "Cloudflare (1.1.1.1)", value: fmtRow(r.cloudflare) },
-        { label: "Google (8.8.8.8)", value: fmtRow(r.google) },
-      ]);
-      toast("Ping stability test finished!", "ok");
-    });
-  } catch (err) {
-    btn.disabled = false;
-    btn.textContent = "Ping Stability";
     toast(err.message, "err");
   }
 });
