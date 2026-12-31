@@ -2944,13 +2944,16 @@ def _get_storage_health_uncached() -> dict[str, Any]:
         "Get-PhysicalDisk | ForEach-Object { "
         "$r = $_ | Get-StorageReliabilityCounter -ErrorAction SilentlyContinue; "
         "[PSCustomObject]@{ "
-        "name=$_.FriendlyName; bus=$_.BusType; media=$_.MediaType; "
+        "dev=$_.DeviceId; name=$_.FriendlyName; bus=$_.BusType; media=$_.MediaType; "
         "health=$_.HealthStatus; size_gb=[math]::Round($_.Size / 1GB, 0); "
         "temp_c=if ($r -and $r.Temperature -gt 0) { [int]$r.Temperature } else { $null }; "
-        "wear_pct=if ($r -and $r.Wear -ne $null) { [int]$r.Wear } else { $null } "
+        "wear_pct=if ($r -and $r.Wear -ne $null) { [int]$r.Wear } else { $null }; "
+        "power_hours=if ($r -and $r.PowerOnHours -ne $null) { [int]$r.PowerOnHours } else { $null }; "
+        "read_err=if ($r -and $r.ReadErrorsUncorrected -ne $null) { [int]$r.ReadErrorsUncorrected } else { $null } "
         "} } | ConvertTo-Json -Compress"
     )
     rc, out, _ = run_ps(script, timeout=12)
+    has_smartctl = bool(shutil.which("smartctl"))
     drives: list[dict[str, Any]] = []
     if rc == 0 and out:
         try:
@@ -2958,20 +2961,56 @@ def _get_storage_health_uncached() -> dict[str, Any]:
             if isinstance(raw, dict):
                 raw = [raw]
             for d in raw:
+                media = str(d.get("media") or "")
                 wear = d.get("wear_pct")
-                life_pct = max(0, min(100, 100 - int(wear))) if isinstance(wear, (int, float)) else None
+                life_pct: int | None = None
+                source = "windows"
+                temp_c = int(d["temp_c"]) if isinstance(d.get("temp_c"), (int, float)) else None
+                power_hours = int(d["power_hours"]) if isinstance(d.get("power_hours"), (int, float)) else None
+                read_err = int(d["read_err"]) if isinstance(d.get("read_err"), (int, float)) else None
+                # Prefer true SMART data from smartctl when available
+                dev_id = str(d.get("dev") or "")
+                if has_smartctl and is_admin and dev_id.isdigit():
+                    rc_s, s_out, _ = run_cmd(["smartctl", "-j", "-H", "-A", f"/dev/pd{dev_id}"], timeout=6)
+                    if s_out:
+                        try:
+                            sd = json.loads(s_out)
+                            if sd.get("temperature", {}).get("current"):
+                                temp_c = int(sd["temperature"]["current"])
+                            if sd.get("power_on_time", {}).get("hours"):
+                                power_hours = int(sd["power_on_time"]["hours"])
+                            nvme_log = sd.get("nvme_smart_health_information_log") or {}
+                            if "percentage_used" in nvme_log:
+                                life_pct = max(0, min(100, 100 - int(nvme_log["percentage_used"])))
+                                source = "smartctl"
+                            else:
+                                for attr in (sd.get("ata_smart_attributes", {}).get("table") or []):
+                                    if attr.get("id") in (202, 231, 177) and isinstance(attr.get("value"), int):
+                                        life_pct = max(0, min(100, int(attr["value"])))
+                                        source = "smartctl"
+                                        break
+                        except Exception:
+                            pass
+                # Fallback to Windows Wear only for SSD/NVMe (never HDD) and treat Wear=0 as "Unreported" unless smartctl confirmed
+                if life_pct is None and media.upper() != "HDD" and isinstance(wear, (int, float)):
+                    if int(wear) > 0:
+                        life_pct = max(0, min(100, 100 - int(wear)))
+                        source = "windows"
                 drives.append({
                     "name": str(d.get("name") or "Drive"),
                     "bus": str(d.get("bus") or ""),
-                    "media": str(d.get("media") or ""),
+                    "media": media,
                     "health": str(d.get("health") or "Unknown"),
                     "size_gb": int(d.get("size_gb") or 0),
-                    "temp_c": int(d["temp_c"]) if isinstance(d.get("temp_c"), (int, float)) else None,
+                    "temp_c": temp_c,
                     "life_pct": life_pct,
+                    "power_hours": power_hours,
+                    "read_err": read_err,
+                    "source": source,
                 })
         except Exception:
             pass
-    return {"drives": drives, "is_admin": is_admin}
+    return {"drives": drives, "is_admin": is_admin, "has_smartctl": has_smartctl}
 
 
 def get_storage_health() -> dict[str, Any]:

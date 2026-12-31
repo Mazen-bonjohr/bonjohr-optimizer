@@ -2742,19 +2742,25 @@ async function loadDiskHealth() {
     grid.innerHTML = drives
       .map((d) => {
         const ok = String(d.health || "").toLowerCase() === "healthy";
+        const isHdd = String(d.media || "").toUpperCase() === "HDD";
         const lifeHtml = d.life_pct !== null
           ? `<div class="kv"><span>SSD Life Left</span><strong style="color:${d.life_pct >= 50 ? "#10b981" : d.life_pct >= 20 ? "#f59e0b" : "#fb7185"}">${d.life_pct}%</strong></div>`
-          : `<div class="kv"><span>SSD Life Left</span><strong class="muted">${data.is_admin ? "N/A" : "Admin needed"}</strong></div>`;
+          : isHdd
+            ? `<div class="kv"><span>Power-On Hours</span><strong>${d.power_hours !== null && d.power_hours !== undefined ? `${d.power_hours}h` : (data.is_admin ? "N/A" : "Admin needed")}</strong></div>`
+            : `<div class="kv"><span>SSD Life Left</span><strong class="muted" title="Windows reported Wear=0 or needs smartctl for exact %">${data.is_admin ? (data.has_smartctl ? "N/A" : "Install smartctl") : "Admin needed"}</strong></div>`;
         const tempHtml = d.temp_c !== null
           ? `<div class="kv"><span>Temperature</span><strong>${d.temp_c}°C</strong></div>`
           : `<div class="kv"><span>Temperature</span><strong class="muted">${data.is_admin ? "N/A" : "Admin needed"}</strong></div>`;
+        const errHtml = d.read_err !== null && d.read_err !== undefined
+          ? `<div class="kv"><span>Read Errors</span><strong style="color:${d.read_err === 0 ? "#10b981" : "#fb7185"}">${d.read_err}</strong></div>`
+          : "";
         return `<div class="action-card" style="background:rgba(9,14,26,0.58);border:1px solid var(--border);border-radius:12px;padding:15px;gap:10px">
           <div class="card-head compact" style="margin-bottom:0">
             <h3 style="margin:0;font-size:14px">${escapeHtml(d.name)}</h3>
             <span class="chip ${ok ? "emerald-chip" : "impact-chip high"}">${escapeHtml(d.health)}</span>
           </div>
           <div class="muted" style="font-size:12px">${escapeHtml([d.media, d.bus, d.size_gb ? `${d.size_gb} GB` : ""].filter(Boolean).join(" · "))}</div>
-          <div class="kv-grid">${lifeHtml}${tempHtml}</div>
+          <div class="kv-grid">${lifeHtml}${tempHtml}${errHtml}</div>
         </div>`;
       })
       .join("");
