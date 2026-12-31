@@ -38,6 +38,7 @@ jobs:
           Write-Host "Building standalone Windows package for $tag"
 
       - name: Bundle portable Python 3.12 Embeddable
+        id: bundle
         shell: pwsh
         run: |
           $stage = Join-Path $PWD "pkg\Bonjohr-Optimizer"
@@ -79,8 +80,8 @@ jobs:
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.meta.outputs.zip_name }}
-          path: ${{ steps.meta.outputs.zip_name }}
+          name: ${{ steps.bundle.outputs.zip_name }}
+          path: ${{ steps.bundle.outputs.zip_name }}
 
       - name: Attach ZIP to GitHub Release
         if: steps.meta.outputs.tag != 'dev'
@@ -89,7 +90,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = "${{ steps.meta.outputs.tag }}"
-          $zip = "${{ steps.meta.outputs.zip_name }}"
+          $zip = "${{ steps.bundle.outputs.zip_name }}"
           gh release view $tag 2>$null | Out-Null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag $zip --clobber
