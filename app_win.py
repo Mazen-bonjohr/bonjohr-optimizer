@@ -19,11 +19,13 @@ import string
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
 import urllib.request
 import uuid
+import zipfile
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -40,9 +42,12 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = (BASE_DIR / "web").resolve()
 AUTH_TOKEN = secrets.token_urlsafe(24)
 
-APP_VERSION = "1.8.0"
-APP_VERSION_LABEL = "v1.8"
+APP_VERSION = "1.8.1"
+APP_VERSION_LABEL = "v1.8.1"
+DEFAULT_GITHUB_REPO = "Mazen-bonjohr/bonjohr-optimizer"
 APP_CHANGELOG = [
+    "Fixed standalone Windows ZIP self-update (no Git or .git folder needed) — Update Now & Sync download, replace & restart automatically",
+    "Set Mazen-bonjohr/bonjohr-optimizer as default GitHub update repo for all standalone copies & cleaned up Repo URL display",
     "Added zero-Python-install portable runtime support (runtime\\python.exe + auto-download fallback in Bonjohr Optimizer.exe)",
     "Added Windows-only safe reversible WinUtil Privacy & Gaming Tweaks section inside Tweaks & Health",
     "Added Disk Health (SMART) tab styled like Hard Disk Sentinel (Health %, Performance %, Temp, Power-On Time, TBW, Bad Sectors & smartctl auto-detection)",
@@ -2362,6 +2367,19 @@ def _detect_git_github_repo() -> str:
     return m.group(1) if m else ""
 
 
+def _extract_github_repo(raw_url: str) -> str:
+    url = str(raw_url or "").strip()
+    if not url:
+        return ""
+    if re.fullmatch(r"[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+", url):
+        return url
+    m_api = re.match(r"^https://api\.github\.com/repos/([A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+)/", url)
+    if m_api:
+        return m_api.group(1)
+    m_gh = re.match(r"^https://github\.com/([A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+?)(?:\.git)?(?:/.*)?$", url)
+    return m_gh.group(1) if m_gh else ""
+
+
 def _normalize_update_url(raw_url: str) -> str:
     url = str(raw_url or "").strip()[:300]
     if not url:
@@ -2441,7 +2459,8 @@ class AppSettings:
                 "platform": "windows",
                 "platform_meta": PLATFORM_META,
                 "autostart_enabled": is_self_autostart_enabled(),
-                "github_repo": _detect_git_github_repo(),
+                "github_repo": _detect_git_github_repo() or DEFAULT_GITHUB_REPO,
+                "default_github_repo": DEFAULT_GITHUB_REPO,
                 "app_version": APP_VERSION,
                 "app_version_label": APP_VERSION_LABEL,
                 "changelog": APP_CHANGELOG,
@@ -2516,7 +2535,7 @@ class AppSettings:
     def check_program_update(self) -> dict[str, Any]:
         with self._lock:
             url = self._config.get("update_url", "").strip()
-        gh_repo = _detect_git_github_repo()
+        gh_repo = _detect_git_github_repo() or DEFAULT_GITHUB_REPO
         if not url and gh_repo:
             url = f"https://api.github.com/repos/{gh_repo}/releases/latest"
         base = {
@@ -3244,14 +3263,239 @@ def scan_orphan_leftovers() -> list[dict[str, Any]]:
     return orphans[:40]
 
 
+def _execute_zip_self_update(job_id: str) -> None:
+    with _app_settings._lock:
+        raw_url = _app_settings._config.get("update_url", "").strip()
+    gh_repo = _extract_github_repo(raw_url) or _detect_git_github_repo() or DEFAULT_GITHUB_REPO
+    api_url = (
+        f"https://api.github.com/repos/{gh_repo}/releases/latest"
+        if gh_repo
+        else raw_url
+    )
+    if not api_url or not api_url.startswith("https://"):
+        append_job_log(job_id, "ERROR: No valid GitHub repo or update URL configured.")
+        finish_job(job_id, "error", {"reason": "no_url"})
+        return
+
+    append_job_log(job_id, f"Checking latest release from {gh_repo or api_url}...")
+    data: dict[str, Any] | None = None
+    try:
+        req = urllib.request.Request(
+            api_url,
+            headers={
+                "User-Agent": f"BonjohrOptimizer/{APP_VERSION}",
+                "Accept": "application/vnd.github+json",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = json.loads(resp.read(256 * 1024).decode("utf-8", errors="replace"))
+    except Exception as exc:
+        if gh_repo and shutil.which("gh"):
+            rc_gh, out_gh, _ = run_cmd(["gh", "api", f"repos/{gh_repo}/releases/latest"], timeout=12)
+            if rc_gh == 0 and out_gh:
+                try:
+                    data = json.loads(out_gh)
+                except Exception:
+                    data = None
+        if data is None:
+            append_job_log(job_id, f"ERROR: Could not fetch release metadata: {exc}")
+            finish_job(job_id, "error", {"reason": "metadata_failed"})
+            return
+
+    latest_raw = str(data.get("version") or data.get("tag_name") or "").strip()
+    latest_label = latest_raw if latest_raw.startswith("v") else (f"v{latest_raw}" if latest_raw else "latest")
+    if latest_raw and _parse_version_tuple(latest_raw) <= _parse_version_tuple(APP_VERSION):
+        append_job_log(job_id, f"Already up to date ({APP_VERSION_LABEL}) — no update needed.")
+        finish_job(job_id, "done", {"restarting": False, "up_to_date": True})
+        return
+
+    dl_url = ""
+    assets = data.get("assets") if isinstance(data.get("assets"), list) else []
+    win_zip_assets = [
+        a for a in assets
+        if isinstance(a, dict)
+        and str(a.get("name") or "").lower().endswith(".zip")
+        and "windows" in str(a.get("name") or "").lower()
+        and str(a.get("browser_download_url") or "").startswith("https://")
+    ]
+    any_zip_assets = [
+        a for a in assets
+        if isinstance(a, dict)
+        and str(a.get("name") or "").lower().endswith(".zip")
+        and str(a.get("browser_download_url") or "").startswith("https://")
+    ]
+    if win_zip_assets:
+        dl_url = str(win_zip_assets[0]["browser_download_url"])
+    elif any_zip_assets:
+        dl_url = str(any_zip_assets[0]["browser_download_url"])
+    elif str(data.get("download_url") or "").startswith("https://"):
+        dl_url = str(data["download_url"])
+    elif str(data.get("zipball_url") or "").startswith("https://"):
+        dl_url = str(data["zipball_url"])
+    elif gh_repo:
+        dl_url = f"https://github.com/{gh_repo}/archive/refs/heads/main.zip"
+
+    if not dl_url or not dl_url.startswith("https://"):
+        append_job_log(job_id, "ERROR: No downloadable ZIP package found in the latest release.")
+        finish_job(job_id, "error", {"reason": "no_asset"})
+        return
+
+    tmp_root = Path(tempfile.gettempdir()) / f"bonjohr-update-{uuid.uuid4().hex[:8]}"
+    zip_path = tmp_root / "update.zip"
+    ext_dir = tmp_root / "extracted"
+    try:
+        tmp_root.mkdir(parents=True, exist_ok=True)
+        append_job_log(job_id, f"Downloading {latest_label}: {dl_url}")
+        req_dl = urllib.request.Request(
+            dl_url,
+            headers={"User-Agent": f"BonjohrOptimizer/{APP_VERSION}"},
+        )
+        downloaded = 0
+        next_mark = 0
+        with urllib.request.urlopen(req_dl, timeout=120) as resp, open(zip_path, "wb") as out_fh:
+            total = int(resp.headers.get("Content-Length") or 0)
+            while True:
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                out_fh.write(chunk)
+                downloaded += len(chunk)
+                if total > 0:
+                    pct = int((downloaded * 100) / total)
+                    if pct >= next_mark:
+                        append_job_log(job_id, f"  Downloaded {pct}% ({format_bytes(downloaded)} / {format_bytes(total)})")
+                        next_mark = pct + 25
+                elif downloaded >= next_mark:
+                    append_job_log(job_id, f"  Downloaded {format_bytes(downloaded)}...")
+                    next_mark = downloaded + (4 * 1024 * 1024)
+        append_job_log(job_id, f"Download complete ({format_bytes(downloaded)}). Extracting...")
+
+        ext_dir.mkdir(parents=True, exist_ok=True)
+        ext_resolved = ext_dir.resolve()
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            for member in zf.infolist():
+                target = (ext_dir / member.filename).resolve()
+                if target != ext_resolved and ext_resolved not in target.parents:
+                    raise ValueError(f"Unsafe path in update ZIP: {member.filename}")
+            zf.extractall(ext_dir)
+
+        src_dir: Path | None = None
+        if (ext_dir / "app_win.py").is_file():
+            src_dir = ext_dir
+        else:
+            matches = sorted(ext_dir.rglob("app_win.py"), key=lambda p: len(p.parts))
+            if matches:
+                src_dir = matches[0].parent
+        if src_dir is None or not (src_dir / "web" / "index.html").is_file():
+            raise ValueError("Update ZIP is missing app_win.py or web/index.html.")
+
+        def _ps_quote(p: Path | str) -> str:
+            return "'" + str(p).replace("'", "''") + "'"
+
+        exe_path = BASE_DIR / "Bonjohr Optimizer.exe"
+        launch_path = exe_path if exe_path.is_file() else (BASE_DIR / "launch.bat")
+        log_path = Path(tempfile.gettempdir()) / "bonjohr-update.log"
+        ps_script = tmp_root / "apply-update.ps1"
+        ps_body = "\r\n".join([
+            "$ErrorActionPreference = 'Stop'",
+            f"$src = {_ps_quote(src_dir)}",
+            f"$dst = {_ps_quote(BASE_DIR)}",
+            f"$pyPid = {os.getpid()}",
+            f"$tmpRoot = {_ps_quote(tmp_root)}",
+            f"$exePath = {_ps_quote(exe_path)}",
+            f"$launchPath = {_ps_quote(launch_path)}",
+            f"$logPath = {_ps_quote(log_path)}",
+            "function Log($m) { Add-Content -LiteralPath $logPath -Value ('[' + (Get-Date -Format 's') + '] ' + $m) -Encoding UTF8 }",
+            "Log ('Applying update from ' + $src + ' to ' + $dst)",
+            "try {",
+            "  $deadline = (Get-Date).AddSeconds(20)",
+            "  while ((Get-Date) -lt $deadline) {",
+            "    $pyAlive = $null -ne (Get-Process -Id $pyPid -ErrorAction SilentlyContinue)",
+            "    $hostAlive = $false",
+            "    foreach ($p in (Get-Process -Name 'Bonjohr Optimizer' -ErrorAction SilentlyContinue)) {",
+            "      try { if ($p.Path -and ($p.Path -ieq $exePath)) { $hostAlive = $true } } catch { $hostAlive = $true }",
+            "    }",
+            "    if (-not $pyAlive -and -not $hostAlive) { break }",
+            "    Start-Sleep -Milliseconds 300",
+            "  }",
+            "  Start-Sleep -Milliseconds 350",
+            "  $items = Get-ChildItem -LiteralPath $src -Force",
+            "  foreach ($item in $items) {",
+            "    if ($item.Name -eq '.git') { continue }",
+            "    if ($item.Name -eq 'runtime') {",
+            "      $dstPy = Join-Path $dst 'runtime\\python.exe'",
+            "      $srcPy = Join-Path $item.FullName 'python.exe'",
+            "      if ((Test-Path -LiteralPath $dstPy) -and (Test-Path -LiteralPath $srcPy) -and ((Get-Item -LiteralPath $dstPy).Length -eq (Get-Item -LiteralPath $srcPy).Length)) {",
+            "        continue",
+            "      }",
+            "    }",
+            "    $target = Join-Path $dst $item.Name",
+            "    $ok = $false",
+            "    for ($i = 0; $i -lt 12; $i++) {",
+            "      try {",
+            "        if ($item.PSIsContainer) {",
+            "          if (-not (Test-Path -LiteralPath $target)) { New-Item -ItemType Directory -Force -Path $target | Out-Null }",
+            "          Copy-Item -Path (Join-Path $item.FullName '*') -Destination $target -Recurse -Force",
+            "        } else {",
+            "          Copy-Item -LiteralPath $item.FullName -Destination $target -Force",
+            "        }",
+            "        $ok = $true",
+            "        break",
+            "      } catch {",
+            "        Log ('Retry ' + ($i + 1) + ' copying ' + $item.Name + ': ' + $_.Exception.Message)",
+            "        Start-Sleep -Milliseconds 450",
+            "      }",
+            "    }",
+            "    if (-not $ok) { throw ('Failed to replace ' + $item.Name) }",
+            "  }",
+            "  Log 'Files copied successfully. Relaunching...'",
+            "  if (Test-Path -LiteralPath $launchPath) {",
+            "    Start-Process -FilePath $launchPath -WorkingDirectory $dst",
+            "  }",
+            "} catch {",
+            "  Log ('ERROR: ' + $_.Exception.Message)",
+            "} finally {",
+            "  Start-Sleep -Milliseconds 400",
+            "  Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue",
+            "}",
+            "",
+        ])
+        ps_script.write_text(ps_body, encoding="utf-8-sig")
+
+        flags = CREATE_NO_WINDOW | getattr(subprocess, "DETACHED_PROCESS", 0x00000008) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+        subprocess.Popen(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", str(ps_script)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=flags,
+            close_fds=True,
+        )
+        append_job_log(job_id, f"\nUpdate {latest_label} ready! Closing to apply files and restart...")
+        finish_job(job_id, "done", {"restarting": True, "self_updating": True, "up_to_date": False, "version": latest_label})
+    except Exception as exc:
+        shutil.rmtree(tmp_root, ignore_errors=True)
+        append_job_log(job_id, f"ERROR: Self-update failed: {exc}")
+        finish_job(job_id, "error", {"reason": str(exc)})
+
+
 def execute_self_update_job(job_id: str) -> None:
-    rc = run_cmd_streaming(job_id, ["git", "-C", str(BASE_DIR), "pull", "--ff-only"], timeout=60)
-    if rc == 0:
-        append_job_log(job_id, "\nUpdate complete! Restarting Bonjohr Optimizer...")
-        finish_job(job_id, "done", {"restarting": True})
-    else:
-        append_job_log(job_id, "\nTip: If Bonjohr Optimizer.exe is locked while running, close it and run sync.bat.")
-        finish_job(job_id, "error", {"exit_code": rc})
+    if (BASE_DIR / ".git").exists() and shutil.which("git"):
+        rc = run_cmd_streaming(job_id, ["git", "-C", str(BASE_DIR), "pull", "--ff-only"], timeout=60)
+        if rc == 0:
+            with _jobs_lock:
+                logs_text = "\n".join(_jobs.get(job_id, {}).get("logs", []))
+            if "already up to date" in logs_text.lower():
+                append_job_log(job_id, "\nAlready up to date — no restart needed.")
+                finish_job(job_id, "done", {"restarting": False, "up_to_date": True})
+                return
+            append_job_log(job_id, "\nUpdate complete! Restarting Bonjohr Optimizer...")
+            finish_job(job_id, "done", {"restarting": True, "up_to_date": False})
+        else:
+            append_job_log(job_id, "\nTip: If Bonjohr Optimizer.exe is locked while running, close it and run sync.bat.")
+            finish_job(job_id, "error", {"exit_code": rc})
+        return
+    _execute_zip_self_update(job_id)
 
 
 def _relaunch_as_admin() -> tuple[bool, str]:
@@ -3780,7 +4024,9 @@ class BonjohrWinHandler(BaseHTTPRequestHandler):
                     freed += match["size_bytes"]
             self.send_json({"ok": True, "removed": removed, "freed_human": format_bytes(freed)})
         elif path == "/api/app/self-update":
-            job_id = create_job("Update Bonjohr Optimizer", "git pull --ff-only")
+            use_git = (BASE_DIR / ".git").exists() and bool(shutil.which("git"))
+            cmd_label = "git pull --ff-only" if use_git else "GitHub release ZIP auto-updater"
+            job_id = create_job("Update Bonjohr Optimizer", cmd_label)
             threading.Thread(target=execute_self_update_job, args=(job_id,), daemon=True).start()
             self.send_json({"job_id": job_id})
         else:

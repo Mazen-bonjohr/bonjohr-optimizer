@@ -2375,6 +2375,23 @@ function applyPlatformMeta(meta) {
   if (curSub && VIEW_META[currentView]) curSub.textContent = VIEW_META[currentView][1];
 }
 
+function formatRepoInputValue(rawUrl, fallbackRepo = "") {
+  const url = String(rawUrl || "").trim();
+  if (!url) return fallbackRepo || "";
+  const m = url.match(/^https:\/\/api\.github\.com\/repos\/([^/]+\/[^/]+)\/releases\/latest\/?$/);
+  return m ? m[1] : url;
+}
+
+function triggerSelfUpdateClose() {
+  setTimeout(() => {
+    if (window.chrome && window.chrome.webview) {
+      window.close();
+    } else {
+      api("/api/shutdown", { method: "POST", body: "{}" }).catch(() => {});
+    }
+  }, 500);
+}
+
 async function loadAppSettings() {
   try {
     const s = await api("/api/settings/app");
@@ -2410,15 +2427,15 @@ async function loadAppSettings() {
     if (acChk) acChk.checked = Boolean(s.auto_clean_enabled);
     const acInt = document.getElementById("setAutoCleanInterval");
     if (acInt) acInt.value = String(s.auto_clean_interval_hours || 168);
-    document.getElementById("setUpdateUrl").value = s.update_url || "";
+    document.getElementById("setUpdateUrl").value = formatRepoInputValue(s.update_url, s.default_github_repo || s.github_repo);
     const ghChip = document.getElementById("githubStatusChip");
     if (ghChip) {
-      if (s.github_repo) {
-        ghChip.textContent = `GitHub: ${s.github_repo}`;
-        ghChip.className = "chip emerald-chip";
-      } else if (s.update_url && s.update_url.includes("api.github.com/repos/")) {
+      if (s.update_url && s.update_url.includes("api.github.com/repos/")) {
         const m = s.update_url.match(/api\.github\.com\/repos\/([^/]+\/[^/]+)/);
         ghChip.textContent = m ? `GitHub: ${m[1]}` : "GitHub: Linked";
+        ghChip.className = "chip emerald-chip";
+      } else if (s.github_repo) {
+        ghChip.textContent = `GitHub: ${s.github_repo}`;
         ghChip.className = "chip emerald-chip";
       } else {
         ghChip.textContent = "GitHub: Not linked";
@@ -2514,9 +2531,9 @@ document.getElementById("setUpdateUrl").addEventListener("change", async (e) => 
   const url = e.target.value.trim();
   try {
     const res = await api("/api/settings/app", { method: "POST", body: JSON.stringify({ update_url: url }) });
-    e.target.value = res.update_url || "";
+    e.target.value = formatRepoInputValue(res.update_url, res.default_github_repo || res.github_repo);
     loadAppSettings();
-    toast(url ? "Update URL saved." : "Update URL cleared.", "ok");
+    toast(url ? "Update URL saved." : "Reset to default GitHub repo.", "ok");
   } catch (err) {
     toast(err.message, "err");
   }
@@ -2599,6 +2616,16 @@ document.getElementById("btnSyncGitHub")?.addEventListener("click", async () => 
         if (upToDate) {
           if (msg) msg.textContent = "Already up to date with GitHub.";
           toast("Already up to date with GitHub.", "ok");
+        } else if (job.result?.self_updating) {
+          if (msg) msg.textContent = "Update downloaded! Closing to apply & restart…";
+          toast("Update downloaded! Restarting…", "ok");
+          triggerSelfUpdateClose();
+        } else if (isWin && job.result?.restarting) {
+          if (msg) msg.textContent = "Synced from GitHub! Restarting…";
+          toast("Synced from GitHub! Restarting…", "ok");
+          if (window.chrome && window.chrome.webview) {
+            setTimeout(() => window.chrome.webview.postMessage("restart"), 500);
+          }
         } else {
           if (msg) msg.textContent = isWin
             ? "Synced from GitHub! Close and reopen Bonjohr Optimizer.exe to reload."
@@ -2620,19 +2647,32 @@ document.getElementById("btnSyncGitHub")?.addEventListener("click", async () => 
 
 document.getElementById("btnSelfUpdate").addEventListener("click", async () => {
   const btn = document.getElementById("btnSelfUpdate");
+  const msg = document.getElementById("appUpdateMsg");
   if (!_selfUpdateAvailable) return;
   btn.disabled = true;
+  if (msg) msg.textContent = "Downloading and applying update from GitHub…";
   try {
     const res = await api("/api/app/self-update", { method: "POST", body: "{}" });
     pollJob(res.job_id, (job) => {
       if (job.status === "done") {
         _selfUpdateAvailable = false;
         syncSelfUpdateButton("You are already on the latest version.");
-        toast("Updated from GitHub! Restarting…", "ok");
-        if (window.chrome && window.chrome.webview) {
-          setTimeout(() => window.chrome.webview.postMessage("restart"), 500);
+        if (job.result?.self_updating) {
+          if (msg) msg.textContent = "Update downloaded! Closing to apply & restart…";
+          toast("Update downloaded! Restarting…", "ok");
+          triggerSelfUpdateClose();
+        } else if (job.result?.up_to_date) {
+          if (msg) msg.textContent = "Already up to date with GitHub.";
+          toast("Already up to date with GitHub.", "ok");
+        } else {
+          if (msg) msg.textContent = "Updated from GitHub! Restarting…";
+          toast("Updated from GitHub! Restarting…", "ok");
+          if (window.chrome && window.chrome.webview) {
+            setTimeout(() => window.chrome.webview.postMessage("restart"), 500);
+          }
         }
       } else {
+        if (msg) msg.textContent = "Update failed — check Activity Log.";
         syncSelfUpdateButton();
       }
     });

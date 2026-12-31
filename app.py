@@ -33,9 +33,12 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = (BASE_DIR / "web").resolve()
 AUTH_TOKEN = secrets.token_urlsafe(24)
 
-APP_VERSION = "1.8.0"
-APP_VERSION_LABEL = "v1.8"
+APP_VERSION = "1.8.1"
+APP_VERSION_LABEL = "v1.8.1"
+DEFAULT_GITHUB_REPO = "Mazen-bonjohr/bonjohr-optimizer"
 APP_CHANGELOG = [
+    "Fixed standalone Windows ZIP self-update (no Git or .git folder needed) — Update Now & Sync download, replace & restart automatically",
+    "Set Mazen-bonjohr/bonjohr-optimizer as default GitHub update repo for all standalone copies & cleaned up Repo URL display",
     "Added zero-Python-install portable runtime support (runtime\\python.exe + auto-download fallback in Bonjohr Optimizer.exe)",
     "Added Windows-only safe reversible WinUtil Privacy & Gaming Tweaks section inside Tweaks & Health",
     "Added Disk Health (SMART) tab styled like Hard Disk Sentinel (Health %, Performance %, Temp, Power-On Time, TBW, Bad Sectors & smartctl auto-detection)",
@@ -2229,7 +2232,8 @@ class AppSettings:
                 **self._config,
                 "platform": "linux",
                 "autostart_enabled": is_self_autostart_enabled(),
-                "github_repo": _detect_git_github_repo(),
+                "github_repo": _detect_git_github_repo() or DEFAULT_GITHUB_REPO,
+                "default_github_repo": DEFAULT_GITHUB_REPO,
                 "app_version": APP_VERSION,
                 "app_version_label": APP_VERSION_LABEL,
                 "changelog": APP_CHANGELOG,
@@ -2317,7 +2321,7 @@ class AppSettings:
     def check_program_update(self) -> dict[str, Any]:
         with self._lock:
             url = self._config.get("update_url", "").strip()
-        gh_repo = _detect_git_github_repo()
+        gh_repo = _detect_git_github_repo() or DEFAULT_GITHUB_REPO
         if not url and gh_repo:
             url = f"https://api.github.com/repos/{gh_repo}/releases/latest"
         base = {
