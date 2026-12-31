@@ -1,4 +1,4 @@
-$ErrorActionPreference = "Stop"
+﻿$ErrorActionPreference = "Stop"
 $AppDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RuntimeDir = Join-Path $env:TEMP "bonjohr-optimizer"
 New-Item -ItemType Directory -Force -Path $RuntimeDir | Out-Null
@@ -17,16 +17,54 @@ Remove-Item $InfoFile, $ErrFile -Force -ErrorAction SilentlyContinue
 
 # Quote helper so spaces in Windows usernames/paths never break arguments
 $ScriptPath = Join-Path $AppDir "app_win.py"
-if (Get-Command py -ErrorAction SilentlyContinue) {
-    $PyExe = "py"
+$PortablePyDir = Join-Path $AppDir "runtime"
+$PortablePyExe = Join-Path $PortablePyDir "python.exe"
+
+function Test-RealPython {
+    param([string]$ExePath, [string[]]$ExtraArgs = @())
+    if (-not $ExePath -or -not (Test-Path $ExePath)) { return $false }
+    # Ignore the fake Microsoft Store execution alias stub
+    if ($ExePath -like "*\Microsoft\WindowsApps\*") { return $false }
+    try {
+        $ver = & $ExePath @ExtraArgs -c "import sys; print(sys.version_info[0])" 2>$null
+        return ($LASTEXITCODE -eq 0 -and "$ver".Trim() -eq "3")
+    } catch {
+        return $false
+    }
+}
+
+$PyExe = $null
+$PyArgStr = "`"$ScriptPath`""
+
+if (Test-RealPython $PortablePyExe) {
+    $PyExe = $PortablePyExe
+} elseif ((Get-Command py -ErrorAction SilentlyContinue) -and (Test-RealPython (Get-Command py).Source @("-3"))) {
+    $PyExe = (Get-Command py).Source
     $PyArgStr = "-3 `"$ScriptPath`""
-} elseif (Get-Command python -ErrorAction SilentlyContinue) {
-    $PyExe = "python"
-    $PyArgStr = "`"$ScriptPath`""
+} elseif ((Get-Command python -ErrorAction SilentlyContinue) -and (Test-RealPython (Get-Command python).Source)) {
+    $PyExe = (Get-Command python).Source
 } else {
+    # Automatically fetch tiny portable Python 3.12 Embeddable (~11 MB) into runtime\ — no Windows install needed
+    $PyZipUrl = "https://www.python.org/ftp/python/3.12.8/python-3.12.8-embed-amd64.zip"
+    $PyZipTmp = Join-Path $RuntimeDir "python-embed.zip"
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        New-Item -ItemType Directory -Force -Path $PortablePyDir | Out-Null
+        Invoke-WebRequest -Uri $PyZipUrl -OutFile $PyZipTmp -UseBasicParsing
+        Expand-Archive -Path $PyZipTmp -DestinationPath $PortablePyDir -Force
+        Remove-Item $PyZipTmp -Force -ErrorAction SilentlyContinue
+        if (Test-RealPython $PortablePyExe) {
+            $PyExe = $PortablePyExe
+        }
+    } catch {
+        Remove-Item $PyZipTmp -Force -ErrorAction SilentlyContinue
+    }
+}
+
+if (-not $PyExe) {
     Add-Type -AssemblyName System.Windows.Forms
     [System.Windows.Forms.MessageBox]::Show(
-        "Python 3 is required to run Bonjohr Optimizer.`nInstall it from python.org or run: winget install Python.Python.3.12",
+        "Could not find or download portable Python 3.`nCheck your internet connection or download Bonjohr-Optimizer-Windows.zip from GitHub Releases (includes Python).",
         "Bonjohr Optimizer"
     ) | Out-Null
     exit 1

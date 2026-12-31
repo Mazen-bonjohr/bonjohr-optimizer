@@ -44,25 +44,20 @@ A lightweight, **zero-dependency** (Python 3 stdlib + shared HTML/CSS/JS UI) des
 
 ### Windows
 
-**Requirements:** Python 3 and Git.
-```bat
-winget install Python.Python.3.12
-winget install Git.Git
-```
+#### Option 1: Standalone Download *(No Python or Git needed — Recommended)*
+1. Download **`Bonjohr-Optimizer-Windows-v1.7.zip`** from [GitHub Releases](https://github.com/Mazen-bonjohr/bonjohr-optimizer/releases/latest) *(bundles portable Python 3.12 inside `runtime\`)*.
+2. Extract the ZIP anywhere.
+3. Double-click **`Start Bonjohr Optimizer.bat`** — launches the frameless native WebView2 window with System Tray support, zero installation required!
+   - Right-click **`Start Bonjohr Optimizer.bat`** → **Run as administrator** when you want full cleaning of `C:\Windows\Temp`, `C:\Windows\Prefetch`, `Program Files`, or `HKLM` registry leftovers.
 
-1. **Download (clone) the repo:**
+#### Option 2: Git Clone *(Auto-downloads portable Python if missing)*
+1. Clone the repo (only Git needed — **`launch.bat`** skips the Microsoft Store stub and automatically fetches portable Python into `runtime\` if Python isn't installed):
    ```bat
    git clone https://github.com/Mazen-bonjohr/bonjohr-optimizer.git
    cd bonjohr-optimizer
    ```
-   *(Or open the [GitHub repo](https://github.com/Mazen-bonjohr/bonjohr-optimizer) → **Code** → **Download ZIP**, then extract it.)*
-
-2. **Launch:**
-   Double-click **`Bonjohr Optimizer.exe`** (frameless native WebView2 window with embedded icon, single-instance guard, and System Tray support) or **`launch.bat`**.
-   - Run **`Bonjohr Optimizer.exe`** as Administrator when you want full cleaning of `C:\Windows\Temp`, `C:\Windows\Prefetch`, `Program Files`, or `HKLM` registry leftovers.
-
-3. **Update later:**
-   Double-click **`sync.bat`** anytime to pull the latest updates from GitHub (`git pull --ff-only`).
+2. Double-click **`Start Bonjohr Optimizer.bat`** (if Python is already installed or bundled) or **`launch.bat`** (auto-fetches portable Python if missing).
+3. Double-click **`sync.bat`** anytime (or click **Sync** in Settings) to pull the latest updates from GitHub (`git pull --ff-only`).
 
 ### Direct ZIP / Releases
 

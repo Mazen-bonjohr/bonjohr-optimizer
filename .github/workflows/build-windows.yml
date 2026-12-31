@@ -1,0 +1,98 @@
+name: Build Standalone Windows Package
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to attach ZIP to (e.g. v1.7)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version tag
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = "${{ inputs.tag }}"
+          if (-not $tag) {
+            if ("${{ github.ref_type }}" -eq "tag") {
+              $tag = "${{ github.ref_name }}"
+            } else {
+              $tag = (git describe --tags --abbrev=0 2>$null)
+              if (-not $tag) { $tag = "dev" }
+            }
+          }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          Write-Host "Building standalone Windows package for $tag"
+
+      - name: Bundle portable Python 3.12 Embeddable
+        shell: pwsh
+        run: |
+          $stage = Join-Path $PWD "pkg\Bonjohr-Optimizer"
+          $rt = Join-Path $stage "runtime"
+          New-Item -ItemType Directory -Force -Path $rt | Out-Null
+
+          $pyUrl = "https://www.python.org/ftp/python/3.12.8/python-3.12.8-embed-amd64.zip"
+          $pyZip = Join-Path $env:TEMP "python-3.12.8-embed-amd64.zip"
+          Invoke-WebRequest -Uri $pyUrl -OutFile $pyZip -UseBasicParsing
+          Expand-Archive -Path $pyZip -DestinationPath $rt -Force
+
+          # Smoke test stdlib imports used by app_win.py
+          & (Join-Path $rt "python.exe") -c "import sys, json, http.server, ctypes, hashlib, urllib.request, winreg; print('Embedded Python OK:', sys.version)"
+
+          # Copy app files
+          $files = @(
+            "Bonjohr Optimizer.exe",
+            "Start Bonjohr Optimizer.bat",
+            "app_win.py",
+            "launch.bat",
+            "launch_win.ps1",
+            "sync.bat",
+            "icon.ico",
+            "README.md"
+          )
+          foreach ($f in $files) {
+            if (Test-Path $f) { Copy-Item $f -Destination $stage -Force }
+          }
+          Copy-Item "web" -Destination (Join-Path $stage "web") -Recurse -Force
+
+          # Create release zip
+          $zipName = "Bonjohr-Optimizer-Windows-${{ steps.meta.outputs.tag }}.zip"
+          $zipPath = Join-Path $PWD $zipName
+          if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+          Compress-Archive -Path $stage -DestinationPath $zipPath -Force
+          "zip_name=$zipName" >> $env:GITHUB_OUTPUT
+          Get-Item $zipPath | Select-Object Name, Length
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.zip_name }}
+          path: ${{ steps.meta.outputs.zip_name }}
+
+      - name: Attach ZIP to GitHub Release
+        if: steps.meta.outputs.tag != 'dev'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $zip = "${{ steps.meta.outputs.zip_name }}"
+          gh release view $tag 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $zip --clobber
+          } else {
+            gh release create $tag $zip --title "Bonjohr Optimizer $tag" --generate-notes
+          }
