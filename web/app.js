@@ -3208,79 +3208,10 @@ function showWelcomeMessage() {
   toast(`${greeting}, <strong>Mazen</strong>! Welcome back.`, "ok", true);
 }
 
-function syncTelemetryUi(consent, monitorUrl = "") {
-  const card = document.getElementById("telemetryCard");
-  const chip = document.getElementById("telemetryStatusChip");
-  const inp = document.getElementById("setMonitorUrl");
-  if (card && window.__platformMeta?.platform === "windows") card.classList.remove("hidden");
-  if (chip) {
-    if (consent === true) {
-      chip.textContent = monitorUrl ? "Accepted (Active)" : "Accepted (No URL)";
-      chip.className = "chip emerald-chip";
-    } else {
-      chip.textContent = "Not accepted";
-      chip.className = "chip";
-    }
-  }
-  if (inp && document.activeElement !== inp) inp.value = monitorUrl || "";
-  const modal = document.getElementById("telemetryModal");
-  if (modal && window.__platformMeta?.platform === "windows") {
-    modal.classList.toggle("hidden", consent === true);
-  }
-}
-
-document.getElementById("btnConsentAccept")?.addEventListener("click", async () => {
-  try {
-    await api("/api/telemetry/consent", { method: "POST", body: JSON.stringify({ accepted: true }) });
-    const murl = document.getElementById("setMonitorUrl")?.value.trim() || "";
-    syncTelemetryUi(true, murl);
-    toast("Terms accepted — thank you!", "ok");
-  } catch (err) {
-    toast(err.message, "err");
-  }
-});
-
-document.getElementById("btnConsentExit")?.addEventListener("click", () => {
-  api("/api/shutdown", { method: "POST", body: "{}" }).catch(() => {});
-  setTimeout(() => {
-    if (window.chrome && window.chrome.webview) window.close();
-  }, 150);
-});
-
-document.getElementById("btnWithdrawConsent")?.addEventListener("click", async () => {
-  try {
-    await api("/api/telemetry/consent", { method: "POST", body: JSON.stringify({ accepted: false }) });
-  } catch {}
-  api("/api/shutdown", { method: "POST", body: "{}" }).catch(() => {});
-  setTimeout(() => {
-    if (window.chrome && window.chrome.webview) window.close();
-  }, 200);
-});
-
-document.getElementById("setMonitorUrl")?.addEventListener("change", async (e) => {
-  const murl = e.target.value.trim();
-  try {
-    const res = await api("/api/settings/app", { method: "POST", body: JSON.stringify({ monitor_url: murl }) });
-    syncTelemetryUi(res.telemetry_consent, res.monitor_url || "");
-    if (res.telemetry_consent === true && res.monitor_url) {
-      await api("/api/telemetry/consent", { method: "POST", body: JSON.stringify({ accepted: true }) });
-    }
-    toast(murl ? "Monitor URL saved." : "Monitor URL cleared.", "ok");
-  } catch (err) {
-    toast(err.message, "err");
-  }
-});
-
 // Boot
 initGauges();
 applySettings();
-loadAppSettings().then(() => {
-  if (window.__platformMeta?.platform === "windows") {
-    api("/api/telemetry/status")
-      .then((t) => syncTelemetryUi(t.consent, t.monitor_url || ""))
-      .catch(() => {});
-  }
-});
+loadAppSettings();
 loadDiscordStatus();
 loadDnsStatus();
 refreshStats();

@@ -951,27 +951,6 @@
           </div>
         </div>
 
-        <div class="card hidden" id="telemetryCard">
-          <div class="card-head">
-            <div>
-              <h2>Device Summary &amp; Session Sharing</h2>
-              <p class="hint no-margin">Shares only your device name (hostname), OS, version, CPU/GPU/RAM/Disk summary, and session start/end times after your approval.</p>
-            </div>
-            <span class="chip" id="telemetryStatusChip">Not accepted</span>
-          </div>
-          <label class="setting-row">
-            <div>
-              <strong>Monitor Server or Discord Webhook URL</strong>
-              <span>Optional endpoint (e.g. <code>http://127.0.0.1:8787</code> or a Discord Webhook URL). Leave empty to send nothing.</span>
-            </div>
-            <input type="text" class="search-input discord-input" id="setMonitorUrl" placeholder="http://127.0.0.1:8787 or https://discord.com/api/webhooks/…" />
-          </label>
-          <div class="discord-footer">
-            <p class="hint no-margin">No personal files, passwords, keystrokes, browsing history, or IP addresses are ever collected.</p>
-            <button class="btn-danger" id="btnWithdrawConsent" style="padding:8px 13px">Withdraw Consent &amp; Exit</button>
-          </div>
-        </div>
-
         <div class="card">
           <div class="card-head">
             <div>
@@ -1078,27 +1057,6 @@
       <input type="search" class="search-input full-width" id="startupPickerSearch" placeholder="Search installed apps…" />
       <div class="picker-list" id="startupPickerList">
         <div class="muted">Loading applications…</div>
-      </div>
-    </div>
-  </div>
-
-  <!-- TERMS & DEVICE SUMMARY CONSENT MODAL -->
-  <div class="modal-backdrop hidden" id="telemetryModal">
-    <div class="modal">
-      <div class="card-head compact">
-        <h3>Terms &amp; Device Summary Sharing</h3>
-      </div>
-      <p>To continue using <strong>Bonjohr Optimizer</strong>, please review and accept that the app shares a basic, non-personal device summary and session log when a Monitor endpoint is configured:</p>
-      <ul class="changelog-list" style="margin:10px 0 12px">
-        <li><strong>Device Name</strong> (computer hostname, e.g. <code>mazen_pc</code>)</li>
-        <li><strong>Operating System &amp; App Version</strong></li>
-        <li><strong>Hardware Summary</strong> (CPU, GPU, RAM, Disk free/total)</li>
-        <li><strong>Session Times</strong> (start time, active heartbeat, end time)</li>
-      </ul>
-      <p class="hint no-margin" style="margin-bottom:14px">No personal files, passwords, keystrokes, browsing history, or IP addresses are collected. You can withdraw consent anytime inside <strong>Settings</strong>.</p>
-      <div class="modal-actions">
-        <button class="btn-danger" id="btnConsentExit" style="padding:9px 15px;font-size:13px">Exit</button>
-        <button class="btn-primary" id="btnConsentAccept">Accept &amp; Continue</button>
       </div>
     </div>
   </div>
