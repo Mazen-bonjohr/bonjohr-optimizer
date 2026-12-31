@@ -341,8 +341,10 @@ function switchView(view) {
   if (view === "storage") {
     const activeTab = document.querySelector("#storageTabs .tab.active")?.dataset.stTab || "cleanup";
     if (activeTab === "cleanup" && cleanupItems.length === 0) loadCleanup();
-    if (activeTab === "downloads" && document.getElementById("dlSummaryChip").textContent === "Not scanned yet") loadDownloadsScan();
-    if (activeTab === "orphans" && document.getElementById("orphanSummaryChip").textContent === "Not scanned yet") loadOrphans();
+    if (activeTab === "orphans") {
+      if (document.getElementById("orphanSummaryChip").textContent === "Not scanned yet") loadOrphans();
+      if (document.getElementById("dlSummaryChip").textContent === "Not scanned yet") loadDownloadsScan();
+    }
   }
   if (view === "boost") {
     loadGameModeApps();
@@ -558,14 +560,14 @@ function runSelectedCleanup() {
 
 async function loadApps() {
   const body = document.getElementById("appsBody");
-  body.innerHTML = `<tr><td colspan="5" class="muted">Loading installed packages…</td></tr>`;
+  body.innerHTML = `<tr><td colspan="4" class="muted">Loading installed packages…</td></tr>`;
   try {
     installedApps = await api("/api/apps");
     document.getElementById("countFlatpak").textContent = installedApps.flatpak.length;
     document.getElementById("countBrew").textContent = installedApps.brew.length;
     renderApps();
   } catch (err) {
-    body.innerHTML = `<tr><td colspan="5" class="muted">Error: ${escapeHtml(err.message)}</td></tr>`;
+    body.innerHTML = `<tr><td colspan="4" class="muted">Error: ${escapeHtml(err.message)}</td></tr>`;
   }
 }
 
@@ -576,7 +578,7 @@ function renderApps() {
   );
   const body = document.getElementById("appsBody");
   if (!rows.length) {
-    body.innerHTML = `<tr><td colspan="5" class="muted">No matching packages found.</td></tr>`;
+    body.innerHTML = `<tr><td colspan="4" class="muted">No matching packages found.</td></tr>`;
     return;
   }
   body.innerHTML = rows
@@ -585,7 +587,6 @@ function renderApps() {
         <td title="${escapeHtml(a.name)}"><strong>${escapeHtml(a.name)}</strong></td>
         <td class="mono" title="${escapeHtml(a.id)}">${escapeHtml(a.id)}</td>
         <td class="mono" title="${escapeHtml(a.version || "—")}">${escapeHtml(a.version || "—")}</td>
-        <td><span class="chip">${escapeHtml(a.origin || a.manager)}</span></td>
         <td style="text-align:right">
           <button class="btn-danger" data-rm-mgr="${a.manager}" data-rm-id="${escapeHtml(a.id)}" data-rm-name="${escapeHtml(a.name)}">Remove</button>
         </td>
@@ -2621,7 +2622,7 @@ document.getElementById("btnSyncGitHub")?.addEventListener("click", async () => 
           if (msg) msg.textContent = "Synced from GitHub! Restarting…";
           toast("Synced from GitHub! Restarting…", "ok");
           if (window.chrome && window.chrome.webview) {
-            setTimeout(() => window.chrome.webview.postMessage("restart"), 500);
+            setTimeout(() => window.chrome.webview.postMessage("restart"), 200);
           }
         } else {
           if (msg) msg.textContent = isWin
@@ -2665,7 +2666,7 @@ document.getElementById("btnSelfUpdate").addEventListener("click", async () => {
           if (msg) msg.textContent = "Updated from GitHub! Restarting…";
           toast("Updated from GitHub! Restarting…", "ok");
           if (window.chrome && window.chrome.webview) {
-            setTimeout(() => window.chrome.webview.postMessage("restart"), 500);
+            setTimeout(() => window.chrome.webview.postMessage("restart"), 200);
           }
         }
       } else {
@@ -2946,8 +2947,10 @@ document.getElementById("storageTabs").addEventListener("click", (e) => {
   document.querySelectorAll("#storageTabs .tab").forEach((t) => t.classList.toggle("active", t === tab));
   document.querySelectorAll(".st-panel").forEach((p) => p.classList.toggle("active", p.id === `st-${target}`));
   if (target === "cleanup" && cleanupItems.length === 0) loadCleanup();
-  if (target === "downloads" && document.getElementById("dlSummaryChip").textContent === "Not scanned yet") loadDownloadsScan();
-  if (target === "orphans" && document.getElementById("orphanSummaryChip").textContent === "Not scanned yet") loadOrphans();
+  if (target === "orphans") {
+    if (document.getElementById("orphanSummaryChip").textContent === "Not scanned yet") loadOrphans();
+    if (document.getElementById("dlSummaryChip").textContent === "Not scanned yet") loadDownloadsScan();
+  }
   if (target === "diskhealth") loadDiskHealth();
 });
 
@@ -2990,24 +2993,24 @@ function syncSelectAllBtn(btnId, selector) {
 }
 
 document.getElementById("btnSelectAllDownloads").addEventListener("click", () => {
-  const boxes = [...document.querySelectorAll('#st-downloads input[data-dl-path]:not([data-dl-orig="1"])')];
+  const boxes = [...document.querySelectorAll('#dlDuplicates input[data-dl-path]:not([data-dl-orig="1"])')];
   if (!boxes.length) return;
   const shouldCheck = !boxes.every((c) => c.checked);
   boxes.forEach((c) => { c.checked = shouldCheck; });
-  syncSelectAllBtn("btnSelectAllDownloads", '#st-downloads input[data-dl-path]:not([data-dl-orig="1"])');
+  syncSelectAllBtn("btnSelectAllDownloads", '#dlDuplicates input[data-dl-path]:not([data-dl-orig="1"])');
 });
 
-document.getElementById("st-downloads").addEventListener("change", (e) => {
+document.getElementById("dlDuplicates").addEventListener("change", (e) => {
   if (e.target.matches("input[data-dl-path]")) {
-    syncSelectAllBtn("btnSelectAllDownloads", '#st-downloads input[data-dl-path]:not([data-dl-orig="1"])');
+    syncSelectAllBtn("btnSelectAllDownloads", '#dlDuplicates input[data-dl-path]:not([data-dl-orig="1"])');
   }
 });
 
 document.getElementById("btnScanDownloads").addEventListener("click", () => {
-  loadDownloadsScan().then(() => syncSelectAllBtn("btnSelectAllDownloads", '#st-downloads input[data-dl-path]:not([data-dl-orig="1"])'));
+  loadDownloadsScan().then(() => syncSelectAllBtn("btnSelectAllDownloads", '#dlDuplicates input[data-dl-path]:not([data-dl-orig="1"])'));
 });
 document.getElementById("btnDeleteDlSelected").addEventListener("click", () => {
-  const paths = [...document.querySelectorAll("#st-downloads input[data-dl-path]:checked")].map((c) => c.dataset.dlPath);
+  const paths = [...document.querySelectorAll("#dlDuplicates input[data-dl-path]:checked")].map((c) => c.dataset.dlPath);
   if (!paths.length) {
     toast("Select at least one file first.", "err");
     return;

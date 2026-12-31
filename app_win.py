@@ -42,20 +42,18 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = (BASE_DIR / "web").resolve()
 AUTH_TOKEN = secrets.token_urlsafe(24)
 
-APP_VERSION = "1.8.2"
-APP_VERSION_LABEL = "v1.8.2"
+APP_VERSION = "1.8.3"
+APP_VERSION_LABEL = "v1.8.3"
 DEFAULT_GITHUB_REPO = "Mazen-bonjohr/bonjohr-optimizer"
 APP_CHANGELOG = [
-    "Bundled portable smartctl 7.5 inside tools\\smartctl\\ — Disk Health % (Hard Disk Sentinel style) now works out of the box with zero extra installs",
-    "Hidden GitHub Repo / Update URL input so updates stay locked to Mazen-bonjohr/bonjohr-optimizer (no account or login required)",
+    "Embedded requireAdministrator manifest in Bonjohr Optimizer.exe so it always runs as Administrator for every user automatically (exact Disk Health %, Temp/Prefetch & WinUtil tweaks)",
+    "Fixed Update Now & F6 restart race by waiting for the old process PID to exit before relaunching, plus automatic detached git pull when Bonjohr Optimizer.exe itself updates",
+    "Merged Exact Duplicate Files (SHA-256) inside the Orphan Leftovers tab in Storage & Tools",
+    "Removed Source column from App Remove table for a cleaner layout",
+    "Bundled portable smartctl 7.5 inside tools\\smartctl\\ — Disk Health % (Hard Disk Sentinel style) works out of the box",
+    "Hidden GitHub Repo / Update URL input so updates stay locked to Mazen-bonjohr/bonjohr-optimizer",
     "Fixed standalone Windows ZIP self-update (no Git or .git folder needed) — Update Now & Sync download, replace & restart automatically",
     "Added zero-Python-install portable runtime support (runtime\\python.exe + auto-download fallback in Bonjohr Optimizer.exe)",
-    "Added Windows-only safe reversible WinUtil Privacy & Gaming Tweaks section inside Tweaks & Health",
-    "Added Disk Health (SMART) tab styled like Hard Disk Sentinel (Health %, Performance %, Temp, Power-On Time, TBW, Bad Sectors & smartctl auto-detection)",
-    "Added one-click Network Reset & Repair button inside Boost & RAM",
-    "Added Restart (F6 shortcut) & Restart as Admin items to Windows System Tray menu",
-    "Reordered Tweaks & Health cards cleanly (Tweaks -> Security -> Hardware Specs -> OS Version)",
-    "Normalized Linux CPU% to 0-100%, throttled snowfall to 30fps & simplified Discord RPC settings UI",
 ]
 
 LOCALAPPDATA = Path(os.environ.get("LOCALAPPDATA") or (HOME / "AppData" / "Local"))
@@ -2159,7 +2157,20 @@ def _autostart_cmd() -> str:
     return f'"{bat}"'
 
 
+def _is_admin() -> bool:
+    if os.name != "nt":
+        return False
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
 def is_self_autostart_enabled() -> bool:
+    if os.name == "nt":
+        rc, _, _ = run_cmd(["schtasks", "/Query", "/TN", AUTOSTART_VALUE_NAME], timeout=6)
+        if rc == 0:
+            return True
     if winreg is None:
         return False
     try:
@@ -2173,10 +2184,26 @@ def is_self_autostart_enabled() -> bool:
 def set_self_autostart(enabled: bool) -> bool:
     if winreg is None:
         return False
-    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY_PATH) as k:
-        if enabled:
+    if enabled:
+        # Elevated Scheduled Task allows requireAdministrator exe to start at logon without silent UAC block
+        if _is_admin():
+            cmd_str = _autostart_cmd()
+            rc, _, _ = run_cmd(
+                ["schtasks", "/Create", "/F", "/TN", AUTOSTART_VALUE_NAME, "/SC", "ONLOGON", "/RL", "HIGHEST", "/TR", cmd_str],
+                timeout=10,
+            )
+            if rc == 0:
+                try:
+                    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY_PATH) as k:
+                        winreg.DeleteValue(k, AUTOSTART_VALUE_NAME)
+                except OSError:
+                    pass
+                return True
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY_PATH) as k:
             winreg.SetValueEx(k, AUTOSTART_VALUE_NAME, 0, winreg.REG_SZ, _autostart_cmd())
             return True
+    run_cmd(["schtasks", "/Delete", "/F", "/TN", AUTOSTART_VALUE_NAME], timeout=8)
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY_PATH) as k:
         try:
             winreg.DeleteValue(k, AUTOSTART_VALUE_NAME)
         except FileNotFoundError:
@@ -3483,18 +3510,67 @@ def _execute_zip_self_update(job_id: str) -> None:
         finish_job(job_id, "error", {"reason": str(exc)})
 
 
+def _spawn_detached_git_pull_and_relaunch(job_id: str) -> None:
+    def _ps_quote(p: Path | str) -> str:
+        return "'" + str(p).replace("'", "''") + "'"
+
+    tmp_root = Path(tempfile.gettempdir()) / f"bonjohr-git-upd-{uuid.uuid4().hex[:8]}"
+    tmp_root.mkdir(parents=True, exist_ok=True)
+    exe_path = BASE_DIR / "Bonjohr Optimizer.exe"
+    launch_path = exe_path if exe_path.is_file() else (BASE_DIR / "launch.bat")
+    ps_script = tmp_root / "apply-git-update.ps1"
+    ps_body = "\r\n".join([
+        "$ErrorActionPreference = 'Continue'",
+        f"$dst = {_ps_quote(BASE_DIR)}",
+        f"$pyPid = {os.getpid()}",
+        f"$exePath = {_ps_quote(exe_path)}",
+        f"$launchPath = {_ps_quote(launch_path)}",
+        f"$tmpRoot = {_ps_quote(tmp_root)}",
+        "$deadline = (Get-Date).AddSeconds(20)",
+        "while ((Get-Date) -lt $deadline) {",
+        "  $pyAlive = $null -ne (Get-Process -Id $pyPid -ErrorAction SilentlyContinue)",
+        "  $hostAlive = $false",
+        "  foreach ($p in (Get-Process -Name 'Bonjohr Optimizer' -ErrorAction SilentlyContinue)) {",
+        "    try { if ($p.Path -and ($p.Path -ieq $exePath)) { $hostAlive = $true } } catch { $hostAlive = $true }",
+        "  }",
+        "  if (-not $pyAlive -and -not $hostAlive) { break }",
+        "  Start-Sleep -Milliseconds 300",
+        "}",
+        "Start-Sleep -Milliseconds 350",
+        "git -C $dst pull --ff-only | Out-Null",
+        "if (Test-Path -LiteralPath $launchPath) { Start-Process -FilePath $launchPath -WorkingDirectory $dst }",
+        "Start-Sleep -Milliseconds 400",
+        "Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue",
+        "",
+    ])
+    ps_script.write_text(ps_body, encoding="utf-8-sig")
+    flags = CREATE_NO_WINDOW | getattr(subprocess, "DETACHED_PROCESS", 0x00000008) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+    subprocess.Popen(
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", str(ps_script)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=flags,
+        close_fds=True,
+    )
+    append_job_log(job_id, "\nBonjohr Optimizer.exe is being updated — closing to finish git pull & restart...")
+    finish_job(job_id, "done", {"restarting": True, "self_updating": True, "up_to_date": False})
+
+
 def execute_self_update_job(job_id: str) -> None:
     if (BASE_DIR / ".git").exists() and shutil.which("git"):
         rc = run_cmd_streaming(job_id, ["git", "-C", str(BASE_DIR), "pull", "--ff-only"], timeout=60)
+        with _jobs_lock:
+            logs_text = "\n".join(_jobs.get(job_id, {}).get("logs", []))
         if rc == 0:
-            with _jobs_lock:
-                logs_text = "\n".join(_jobs.get(job_id, {}).get("logs", []))
             if "already up to date" in logs_text.lower():
                 append_job_log(job_id, "\nAlready up to date — no restart needed.")
                 finish_job(job_id, "done", {"restarting": False, "up_to_date": True})
                 return
             append_job_log(job_id, "\nUpdate complete! Restarting Bonjohr Optimizer...")
             finish_job(job_id, "done", {"restarting": True, "up_to_date": False})
+        elif any(k in logs_text.lower() for k in ("unlink", "permission denied", "bonjohr optimizer.exe")):
+            _spawn_detached_git_pull_and_relaunch(job_id)
         else:
             append_job_log(job_id, "\nTip: If Bonjohr Optimizer.exe is locked while running, close it and run sync.bat.")
             finish_job(job_id, "error", {"exit_code": rc})

@@ -37,7 +37,7 @@
         </div>
         <div>
           <div class="brand-name">BONJOHR <span>OPT</span></div>
-          <div class="brand-sub">Bazzite Optimizer · <span id="brandVersion">v1.8.2</span></div>
+          <div class="brand-sub">Bazzite Optimizer · <span id="brandVersion">v1.8.3</span></div>
         </div>
       </div>
 
@@ -451,7 +451,6 @@
           <div class="card-head">
             <div class="tab-group" id="storageTabs">
               <button class="tab active" data-st-tab="cleanup">Temp Cleanup</button>
-              <button class="tab" data-st-tab="downloads">Duplicates</button>
               <button class="tab" data-st-tab="orphans">Orphan Leftovers</button>
               <button class="tab" data-st-tab="diskhealth">Disk Health (SMART)</button>
             </div>
@@ -473,19 +472,6 @@
             </div>
           </div>
 
-          <div class="st-panel" id="st-downloads">
-            <div class="card-head compact">
-              <span class="chip" id="dlSummaryChip">Not scanned yet</span>
-              <div class="btn-row">
-                <button class="btn-secondary" id="btnSelectAllDownloads">Select All</button>
-                <button class="btn-secondary" id="btnScanDownloads">Scan Duplicates</button>
-                <button class="btn-danger" id="btnDeleteDlSelected" style="padding:8px 13px">Move Selected to Trash</button>
-              </div>
-            </div>
-            <h3 style="margin:10px 0 8px">Exact Duplicate Files (SHA-256)</h3>
-            <div class="picker-list st-list" id="dlDuplicates"><div class="muted">Click "Scan Duplicates" to inspect.</div></div>
-          </div>
-
           <div class="st-panel" id="st-orphans">
             <div class="card-head compact">
               <span class="chip" id="orphanSummaryChip">Not scanned yet</span>
@@ -497,6 +483,21 @@
             </div>
             <p class="hint no-margin" style="margin-bottom:10px">Finds leftover app data folders from apps that are no longer installed (skips Chrome &amp; Bonjohr).</p>
             <div class="picker-list st-list" id="orphanList"><div class="muted">Click "Scan Orphan Leftovers" to inspect.</div></div>
+
+            <hr style="border:0;border-top:1px solid var(--border);margin:18px 0" />
+
+            <div class="card-head compact">
+              <div>
+                <h3 style="margin:0">Exact Duplicate Files (SHA-256)</h3>
+                <span class="chip" id="dlSummaryChip" style="margin-top:6px;display:inline-flex">Not scanned yet</span>
+              </div>
+              <div class="btn-row">
+                <button class="btn-secondary" id="btnSelectAllDownloads">Select All</button>
+                <button class="btn-secondary" id="btnScanDownloads">Scan Duplicates</button>
+                <button class="btn-danger" id="btnDeleteDlSelected" style="padding:8px 13px">Move Selected to Trash</button>
+              </div>
+            </div>
+            <div class="picker-list st-list" id="dlDuplicates"><div class="muted">Click "Scan Duplicates" to inspect.</div></div>
           </div>
 
           <div class="st-panel" id="st-diskhealth">
@@ -528,15 +529,14 @@
             <table class="apps-table">
               <thead>
                 <tr>
-                  <th style="width:30%">Name</th>
-                  <th style="width:34%">Identifier</th>
-                  <th style="width:14%">Version</th>
-                  <th style="width:10%">Source</th>
-                  <th style="width:12%;text-align:right">Action</th>
+                  <th style="width:33%">Name</th>
+                  <th style="width:38%">Identifier</th>
+                  <th style="width:16%">Version</th>
+                  <th style="width:13%;text-align:right">Action</th>
                 </tr>
               </thead>
               <tbody id="appsBody">
-                <tr><td colspan="5" class="muted">Loading installed packages…</td></tr>
+                <tr><td colspan="4" class="muted">Loading installed packages…</td></tr>
               </tbody>
             </table>
           </div>
@@ -925,12 +925,12 @@
               </div>
               <div class="btn-row">
                 <span class="chip" id="githubStatusChip">GitHub: Not linked</span>
-                <span class="chip emerald-chip" id="appVersionBadge">v1.8.2</span>
+                <span class="chip emerald-chip" id="appVersionBadge">v1.8.3</span>
               </div>
             </div>
             <div class="update-box">
               <div class="update-status-row">
-                <strong id="appUpdateHeadline">Bonjohr Optimizer v1.8.2</strong>
+                <strong id="appUpdateHeadline">Bonjohr Optimizer v1.8.3</strong>
                 <div class="btn-row">
                   <button class="btn-secondary" id="btnCheckProgramUpdate">Check Updates</button>
                   <button class="btn-secondary" id="btnSyncGitHub">Sync</button>

@@ -33,20 +33,18 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = (BASE_DIR / "web").resolve()
 AUTH_TOKEN = secrets.token_urlsafe(24)
 
-APP_VERSION = "1.8.2"
-APP_VERSION_LABEL = "v1.8.2"
+APP_VERSION = "1.8.3"
+APP_VERSION_LABEL = "v1.8.3"
 DEFAULT_GITHUB_REPO = "Mazen-bonjohr/bonjohr-optimizer"
 APP_CHANGELOG = [
-    "Bundled portable smartctl 7.5 inside tools\\smartctl\\ — Disk Health % (Hard Disk Sentinel style) now works out of the box with zero extra installs",
-    "Hidden GitHub Repo / Update URL input so updates stay locked to Mazen-bonjohr/bonjohr-optimizer (no account or login required)",
+    "Embedded requireAdministrator manifest in Bonjohr Optimizer.exe so it always runs as Administrator for every user automatically",
+    "Fixed Update Now & F6 restart race by waiting for the old process PID to exit before relaunching, plus automatic detached git pull when Bonjohr Optimizer.exe updates",
+    "Merged Exact Duplicate Files (SHA-256) inside the Orphan Leftovers tab in Storage & Tools",
+    "Removed Source column from App Remove table for a cleaner layout",
+    "Bundled portable smartctl 7.5 inside tools\\smartctl\\ — Disk Health % (Hard Disk Sentinel style) works out of the box",
+    "Hidden GitHub Repo / Update URL input so updates stay locked to Mazen-bonjohr/bonjohr-optimizer",
     "Fixed standalone Windows ZIP self-update (no Git or .git folder needed) — Update Now & Sync download, replace & restart automatically",
     "Added zero-Python-install portable runtime support (runtime\\python.exe + auto-download fallback in Bonjohr Optimizer.exe)",
-    "Added Windows-only safe reversible WinUtil Privacy & Gaming Tweaks section inside Tweaks & Health",
-    "Added Disk Health (SMART) tab styled like Hard Disk Sentinel (Health %, Performance %, Temp, Power-On Time, TBW, Bad Sectors & smartctl auto-detection)",
-    "Added one-click Network Reset & Repair button inside Boost & RAM",
-    "Added Restart (F6 shortcut) & Restart as Admin items to Windows System Tray menu",
-    "Reordered Tweaks & Health cards cleanly (Tweaks -> Security -> Hardware Specs -> OS Version)",
-    "Normalized Linux CPU% to 0-100%, throttled snowfall to 30fps & simplified Discord RPC settings UI",
 ]
 
 APP_CFG_PATH = HOME / ".config" / "bonjohr-optimizer" / "settings.json"
