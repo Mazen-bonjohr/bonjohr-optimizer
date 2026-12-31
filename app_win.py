@@ -3247,8 +3247,8 @@ def scan_orphan_leftovers() -> list[dict[str, Any]]:
 def execute_self_update_job(job_id: str) -> None:
     rc = run_cmd_streaming(job_id, ["git", "-C", str(BASE_DIR), "pull", "--ff-only"], timeout=60)
     if rc == 0:
-        append_job_log(job_id, "\nUpdate complete! Close and reopen Bonjohr Optimizer.exe to reload.")
-        finish_job(job_id, "done", {"restarting": False})
+        append_job_log(job_id, "\nUpdate complete! Restarting Bonjohr Optimizer...")
+        finish_job(job_id, "done", {"restarting": True})
     else:
         append_job_log(job_id, "\nTip: If Bonjohr Optimizer.exe is locked while running, close it and run sync.bat.")
         finish_job(job_id, "error", {"exit_code": rc})

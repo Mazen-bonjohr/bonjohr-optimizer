@@ -2628,7 +2628,10 @@ document.getElementById("btnSelfUpdate").addEventListener("click", async () => {
       if (job.status === "done") {
         _selfUpdateAvailable = false;
         syncSelfUpdateButton("You are already on the latest version.");
-        toast("Updated from GitHub! Reloading…", "ok");
+        toast("Updated from GitHub! Restarting…", "ok");
+        if (window.chrome && window.chrome.webview) {
+          setTimeout(() => window.chrome.webview.postMessage("restart"), 500);
+        }
       } else {
         syncSelfUpdateButton();
       }
