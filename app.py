@@ -33,15 +33,16 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = (BASE_DIR / "web").resolve()
 AUTH_TOKEN = secrets.token_urlsafe(24)
 
-APP_VERSION = "1.7.0"
-APP_VERSION_LABEL = "v1.7"
+APP_VERSION = "1.8.0"
+APP_VERSION_LABEL = "v1.8"
 APP_CHANGELOG = [
-    "Added Windows-only Bloatware Remover inside App Remove (News, Cortana, Dev Home, Copilot, Clipchamp, etc.)",
-    "Added GitHub Sync button next to Check Updates & Update Now (pulls latest commits anytime)",
-    "Upgraded System Health Score to 7 clickable noise-free checks (removed RAM & Secure Boot; added DNS, Junk, GPU Temp & OS Health)",
-    "Disabled & greyed out Fix All at 100% and Update Now unless a newer version is available",
-    "Added theme-matched Live Memory Breakdown colors, Duplicates-only tab, and time-of-day welcome toast",
-    "Fixed Check Updates falling back cleanly to GitHub API when git ls-remote times out",
+    "Added zero-Python-install portable runtime support (runtime\\python.exe + auto-download fallback in Bonjohr Optimizer.exe)",
+    "Added Windows-only safe reversible WinUtil Privacy & Gaming Tweaks section inside Tweaks & Health",
+    "Added Disk Health (SMART) tab styled like Hard Disk Sentinel (Health %, Performance %, Temp, Power-On Time, TBW, Bad Sectors & smartctl auto-detection)",
+    "Added one-click Network Reset & Repair button inside Boost & RAM",
+    "Added Restart (F6 shortcut) & Restart as Admin items to Windows System Tray menu",
+    "Reordered Tweaks & Health cards cleanly (Tweaks -> Security -> Hardware Specs -> OS Version)",
+    "Normalized Linux CPU% to 0-100%, throttled snowfall to 30fps & simplified Discord RPC settings UI",
 ]
 
 APP_CFG_PATH = HOME / ".config" / "bonjohr-optimizer" / "settings.json"

@@ -1,4 +1,4 @@
-# Bonjohr Optimizer (Bazzite & Windows Edition · v1.7)
+# Bonjohr Optimizer (Bazzite & Windows Edition · v1.8)
 
 A lightweight, **zero-dependency** (Python 3 stdlib + shared HTML/CSS/JS UI) desktop optimizer built for **both Bazzite (Linux) and Windows**, synced through the same GitHub repository.
 
@@ -45,7 +45,7 @@ A lightweight, **zero-dependency** (Python 3 stdlib + shared HTML/CSS/JS UI) des
 ### Windows
 
 #### Option 1: Standalone Download *(No Python or Git needed — Recommended)*
-1. Download **`Bonjohr-Optimizer-Windows-v1.7.zip`** from [GitHub Releases](https://github.com/Mazen-bonjohr/bonjohr-optimizer/releases/latest) *(bundles portable Python 3.12 inside `runtime\`)*.
+1. Download **`Bonjohr-Optimizer-Windows-v1.8.zip`** from [GitHub Releases](https://github.com/Mazen-bonjohr/bonjohr-optimizer/releases/latest) *(bundles portable Python 3.12 inside `runtime\`)*.
 2. Extract the ZIP anywhere.
 3. Double-click **`Start Bonjohr Optimizer.bat`** — launches the frameless native WebView2 window with System Tray support, zero installation required!
    - Right-click **`Start Bonjohr Optimizer.bat`** → **Run as administrator** when you want full cleaning of `C:\Windows\Temp`, `C:\Windows\Prefetch`, `Program Files`, or `HKLM` registry leftovers.
@@ -61,8 +61,8 @@ A lightweight, **zero-dependency** (Python 3 stdlib + shared HTML/CSS/JS UI) des
 
 ### Direct ZIP / Releases
 
-- **Latest source (v1.7):** [github.com/Mazen-bonjohr/bonjohr-optimizer](https://github.com/Mazen-bonjohr/bonjohr-optimizer) → **Code** → **Download ZIP**
-- **GitHub Releases:** [github.com/Mazen-bonjohr/bonjohr-optimizer/releases](https://github.com/Mazen-bonjohr/bonjohr-optimizer/releases) *(download source ZIP/tarball for `v1.7` or clone `main` for the latest updates)*
+- **Latest source (v1.8):** [github.com/Mazen-bonjohr/bonjohr-optimizer](https://github.com/Mazen-bonjohr/bonjohr-optimizer) → **Code** → **Download ZIP**
+- **GitHub Releases:** [github.com/Mazen-bonjohr/bonjohr-optimizer/releases](https://github.com/Mazen-bonjohr/bonjohr-optimizer/releases) *(download source ZIP/tarball for `v1.8` or clone `main` for the latest updates)*
 
 ## Features
 
