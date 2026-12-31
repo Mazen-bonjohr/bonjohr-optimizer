@@ -37,7 +37,7 @@
         </div>
         <div>
           <div class="brand-name">BONJOHR <span>OPT</span></div>
-          <div class="brand-sub">Bazzite Optimizer · <span id="brandVersion">1.8.7</span></div>
+          <div class="brand-sub">Bazzite Optimizer · <span id="brandVersion">1.8.8</span></div>
         </div>
       </div>
 
@@ -486,6 +486,7 @@
         <div class="tab-group" id="appSectionTabs" style="margin-bottom:14px;display:inline-flex">
           <button class="tab active" data-app-section="remove">App Remove</button>
           <button class="tab" data-app-section="update">App Update <span id="tabUpdateCount" class="hidden"></span></button>
+          <button class="tab" data-app-section="essentials">Essentials</button>
         </div>
 
         <div class="st-panel active" id="appSec-remove">
@@ -583,6 +584,25 @@
             </div>
           </div>
         </div>
+
+        <div class="st-panel" id="appSec-essentials">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Essential App Installer</h2>
+                <p class="hint no-margin" id="essentialsHint">Pick popular apps (including TickTick &amp; Notion) and install them in one click via Winget / Flathub.</p>
+              </div>
+              <div class="btn-row">
+                <button class="btn-secondary" id="btnEssentialsSelectMissing">Select Missing</button>
+                <button class="btn-secondary" id="btnRefreshEssentials">Refresh</button>
+                <button class="btn-primary" id="btnInstallEssentials" disabled>Install Selected (0)</button>
+              </div>
+            </div>
+            <div class="grid-3" id="essentialsGrid">
+              <div class="muted">Loading essential apps…</div>
+            </div>
+          </div>
+        </div>
       </section>
 
       <!-- STARTUP APPS -->
@@ -650,6 +670,19 @@
             <div style="font-size:12px;color:var(--muted);margin-bottom:6px;font-weight:600">Recent Threat Detections</div>
             <div id="avThreatsList" class="settings-rows">
               <div class="muted" style="font-size:12.5px">Loading threat history…</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Windows-only System Repair Tools (DISM + SFC) -->
+        <div class="card hidden" id="winRepairCard">
+          <div class="card-head">
+            <div>
+              <h2>Repair Windows</h2>
+              <p class="hint no-margin">Scans and repairs corrupted system files using <code>DISM /RestoreHealth</code> and <code>sfc /scannow</code> (requires Administrator). For network stack reset, use <strong>Repair Network</strong> inside Boost &amp; RAM.</p>
+            </div>
+            <div class="btn-row">
+              <button class="btn-primary" id="btnWinRepair">Repair Windows</button>
             </div>
           </div>
         </div>
@@ -936,12 +969,12 @@
               </div>
               <div class="btn-row">
                 <span class="chip" id="githubStatusChip">GitHub: Not linked</span>
-                <span class="chip emerald-chip" id="appVersionBadge">V1.8.7</span>
+                <span class="chip emerald-chip" id="appVersionBadge">V1.8.8</span>
               </div>
             </div>
             <div class="update-box">
               <div class="update-status-row">
-                <strong id="appUpdateHeadline">Bonjohr Optimizer 1.8.7</strong>
+                <strong id="appUpdateHeadline">Bonjohr Optimizer 1.8.8</strong>
                 <div class="btn-row">
                   <button class="btn-secondary" id="btnCheckProgramUpdate">Check Updates</button>
                   <button class="btn-secondary" id="btnSyncGitHub">Sync</button>

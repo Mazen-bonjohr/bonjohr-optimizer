@@ -33,16 +33,16 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = (BASE_DIR / "web").resolve()
 AUTH_TOKEN = secrets.token_urlsafe(24)
 
-APP_VERSION = "1.8.7"
-APP_VERSION_LABEL = "1.8.7"
+APP_VERSION = "1.8.8"
+APP_VERSION_LABEL = "1.8.8"
 DEFAULT_GITHUB_REPO = "Mazen-bonjohr/bonjohr-optimizer"
 APP_CHANGELOG = [
-    "Replaced Quick Actions with live CPU Telemetry card on Overview (Model, Temperature, Clock Speed, Max Boost, Cores/Threads)",
-    "Streamlined CPU & GPU Telemetry cards to clean 2x2 grids and moved System Uptime to the top bar",
-    "Cut idle GPU & CPU usage dramatically (removed heavy backdrop-filter blur layers & infinite Live dot pulse, set refresh interval to 2s, pause polling when window is hidden)",
-    "Fixed SMART disk health reading on Bazzite/Linux via built-in UDisks2 (no root/sudo needed)",
-    "Enabled F6 quick restart shortcut on Bazzite/Linux via POST /api/app/restart",
-    "Added Windows Antivirus (Microsoft Defender) card in Tweaks & Health with System Health Score integration",
+    "Added view-aware live polling (3s on Overview & Task Manager, paused with dimmed badge on other tabs or when hidden)",
+    "Added Essential App Installer tab in App Manager for both Windows (Winget) and Bazzite (Flathub/Homebrew), including TickTick & Notion",
+    "Added Windows Repair Tools card (DISM RestoreHealth + SFC scannow) in Tweaks & Health",
+    "Added Disable Copilot & Recall reversible toggle to Windows tweaks",
+    "Replaced Quick Actions with live CPU Telemetry card and moved System Uptime to the top bar",
+    "Cut idle GPU & CPU usage dramatically (removed heavy backdrop-filter blur layers & infinite Live dot pulse)",
 ]
 
 APP_CFG_PATH = HOME / ".config" / "bonjohr-optimizer" / "settings.json"
@@ -1522,6 +1522,73 @@ def scan_app_leftovers(manager: str, app_id: str, app_name: str = "") -> list[di
 
     found.sort(key=lambda x: (-x["size_bytes"], x["kind"], x["path"]))
     return found
+
+
+_LINUX_ESSENTIALS: list[dict[str, str]] = [
+    {"id": "com.ticktick.TickTick", "name": "TickTick", "category": "Productivity", "manager": "flatpak", "desc": "To-do list, calendar & habit tracker"},
+    {"id": "io.github.brunofin.Cohesion", "name": "Notion (Cohesion)", "category": "Productivity", "manager": "flatpak", "desc": "Desktop wrapper for Notion (Flathub)"},
+    {"id": "org.videolan.VLC", "name": "VLC Media Player", "category": "Media", "manager": "flatpak", "desc": "Plays virtually any video or audio file"},
+    {"id": "com.discordapp.Discord", "name": "Discord", "category": "Chat", "manager": "flatpak", "desc": "Voice, video & community chat"},
+    {"id": "com.valvesoftware.Steam", "name": "Steam", "category": "Gaming", "manager": "flatpak", "desc": "PC gaming store & Proton library"},
+    {"id": "com.obsproject.Studio", "name": "OBS Studio", "category": "Media", "manager": "flatpak", "desc": "Screen recording & live streaming"},
+    {"id": "com.visualstudio.code", "name": "VS Code", "category": "Dev", "manager": "flatpak", "desc": "Lightweight code editor"},
+    {"id": "git", "name": "Git", "category": "Dev", "manager": "brew", "desc": "Distributed version control system"},
+    {"id": "com.google.Chrome", "name": "Google Chrome", "category": "Browser", "manager": "flatpak", "desc": "Fast web browser"},
+    {"id": "org.mozilla.firefox", "name": "Firefox", "category": "Browser", "manager": "flatpak", "desc": "Privacy-focused open-source browser"},
+    {"id": "com.spotify.Client", "name": "Spotify", "category": "Media", "manager": "flatpak", "desc": "Music & podcast streaming"},
+    {"id": "org.telegram.desktop", "name": "Telegram", "category": "Chat", "manager": "flatpak", "desc": "Fast cloud messaging app"},
+    {"id": "org.qbittorrent.qBittorrent", "name": "qBittorrent", "category": "Tools", "manager": "flatpak", "desc": "Open-source torrent client"},
+    {"id": "io.github.peazip.PeaZip", "name": "PeaZip", "category": "Tools", "manager": "flatpak", "desc": "Archive manager (7z, zip, rar, tar)"},
+]
+_LINUX_ESSENTIALS_BY_ID = {x["id"]: x for x in _LINUX_ESSENTIALS}
+
+
+def get_essential_apps() -> list[dict[str, Any]]:
+    fp_installed: set[str] = set()
+    rc, out, _ = run_cmd(["flatpak", "list", "--app", "--columns=application"], timeout=8)
+    if rc == 0 and out:
+        for line in out.splitlines():
+            app_id = line.strip()
+            if app_id:
+                fp_installed.add(app_id.lower())
+    brew_installed: set[str] = set()
+    rc2, out2, _ = run_cmd(["brew", "list", "--formula", "-1"], timeout=8)
+    if rc2 == 0 and out2:
+        for line in out2.splitlines():
+            pkg = line.strip()
+            if pkg:
+                brew_installed.add(pkg.lower())
+    items: list[dict[str, Any]] = []
+    for entry in _LINUX_ESSENTIALS:
+        eid = entry["id"].lower()
+        if entry["manager"] == "flatpak":
+            installed = eid in fp_installed
+        else:
+            installed = eid in brew_installed or bool(shutil.which(entry["id"]))
+        items.append({**entry, "installed": installed})
+    return items
+
+
+def execute_essentials_install_job(job_id: str, ids: list[str]) -> None:
+    errors = 0
+    for app_id in ids:
+        entry = _LINUX_ESSENTIALS_BY_ID.get(app_id)
+        if not entry:
+            continue
+        append_job_log(job_id, f"\n--- Installing {entry['name']} ({entry['id']}) ---")
+        if entry["manager"] == "flatpak":
+            cmd = ["flatpak", "install", "-y", "flathub", entry["id"]]
+        else:
+            cmd = ["brew", "install", entry["id"]]
+        rc = run_cmd_streaming(job_id, cmd, timeout=600)
+        if rc != 0:
+            errors += 1
+            append_job_log(job_id, f"Failed to install {entry['name']} (exit {rc}).")
+        else:
+            append_job_log(job_id, f"Installed {entry['name']} ✓")
+    with _cache_lock:
+        _static_cache.pop("installed_apps", None)
+    finish_job(job_id, "done" if errors == 0 else "error", {"errors": errors, "count": len(ids)})
 
 
 def list_installed_apps() -> dict[str, Any]:
@@ -3680,6 +3747,8 @@ class BonjohrHandler(BaseHTTPRequestHandler):
             self.send_json({"items": scan_cleanup()})
         elif path == "/api/apps":
             self.send_json(list_installed_apps())
+        elif path == "/api/apps/essentials":
+            self.send_json({"items": get_essential_apps()})
         elif path == "/api/updates/check":
             self.send_json(check_updates())
         elif path == "/api/tweaks":
@@ -4062,6 +4131,19 @@ class BonjohrHandler(BaseHTTPRequestHandler):
         elif path == "/api/app/restart":
             self.send_json({"ok": True, "restarting": True})
             _relaunch_app(server=self.server)
+
+        elif path == "/api/apps/essentials/install":
+            raw_ids = body.get("ids") or []
+            if not isinstance(raw_ids, list):
+                self.send_json({"error": "Invalid app list."}, status=400)
+                return
+            ids = [str(x).strip() for x in raw_ids if str(x).strip() in _LINUX_ESSENTIALS_BY_ID]
+            if not ids:
+                self.send_json({"error": "No valid apps selected."}, status=400)
+                return
+            job_id = create_job(f"Install {len(ids)} Essential App(s)", f"Install: {', '.join(ids)}")
+            threading.Thread(target=execute_essentials_install_job, args=(job_id, ids), daemon=True).start()
+            self.send_json({"job_id": job_id})
         else:
             self.send_json({"error": "Not found"}, status=404)
 

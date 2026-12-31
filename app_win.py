@@ -42,16 +42,16 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = (BASE_DIR / "web").resolve()
 AUTH_TOKEN = secrets.token_urlsafe(24)
 
-APP_VERSION = "1.8.7"
-APP_VERSION_LABEL = "1.8.7"
+APP_VERSION = "1.8.8"
+APP_VERSION_LABEL = "1.8.8"
 DEFAULT_GITHUB_REPO = "Mazen-bonjohr/bonjohr-optimizer"
 APP_CHANGELOG = [
-    "Replaced Quick Actions with live CPU Telemetry card on Overview (Model, Temperature, Clock Speed, Max Boost, Cores/Threads)",
-    "Streamlined CPU & GPU Telemetry cards to clean 2x2 grids and moved System Uptime to the top bar",
-    "Cut idle GPU & CPU usage dramatically (removed heavy backdrop-filter blur layers & infinite Live dot pulse, set refresh interval to 2s, pause polling when window is hidden)",
-    "Fixed SMART disk health reading on Bazzite/Linux via built-in UDisks2 (no root/sudo needed)",
-    "Enabled F6 quick restart shortcut on Bazzite/Linux via POST /api/app/restart",
-    "Added Windows Antivirus (Microsoft Defender) card in Tweaks & Health with System Health Score integration",
+    "Added view-aware live polling (3s on Overview & Task Manager, paused with dimmed badge on other tabs or when hidden)",
+    "Added Essential App Installer tab in App Manager for both Windows (Winget) and Bazzite (Flathub/Homebrew), including TickTick & Notion",
+    "Added Windows Repair Tools card (DISM RestoreHealth + SFC scannow) in Tweaks & Health",
+    "Added Disable Copilot & Recall reversible toggle to Windows tweaks",
+    "Replaced Quick Actions with live CPU Telemetry card and moved System Uptime to the top bar",
+    "Cut idle GPU & CPU usage dramatically (removed heavy backdrop-filter blur layers & infinite Live dot pulse)",
 ]
 
 LOCALAPPDATA = Path(os.environ.get("LOCALAPPDATA") or (HOME / "AppData" / "Local"))
@@ -2055,12 +2055,21 @@ def get_winutil_tweaks() -> list[dict[str, Any]]:
     )
     classic_menu = _clsid_classic_menu_enabled()
     delivery_opt = _read_reg_dword(hklm, r"SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization", "DODownloadMode") == 0
+    copilot_off = (
+        _read_reg_dword(hkcu, r"SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot", "TurnOffWindowsCopilot") == 1
+        or _read_reg_dword(hklm, r"SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot", "TurnOffWindowsCopilot") == 1
+    )
+    recall_off = (
+        _read_reg_dword(hklm, r"SOFTWARE\Policies\Microsoft\Windows\WindowsAI", "DisableAIDataAnalysis") == 1
+        or _read_reg_dword(hkcu, r"SOFTWARE\Policies\Microsoft\Windows\WindowsAI", "DisableAIDataAnalysis") == 1
+    )
     svc_states = [_service_start_type(s) for s in _WIN_SAFE_SERVICES]
     existing_svcs = [st for st in svc_states if st]
     svc_manual = bool(existing_svcs) and all(st in ("DEMAND_START", "DISABLED") for st in existing_svcs)
 
     return [
         {"id": "disable_telemetry", "name": "Disable Telemetry", "desc": "Limits Windows diagnostic telemetry and disables DiagTrack data collection.", "enabled": telem, "needs_admin": True},
+        {"id": "disable_copilot_recall", "name": "Disable Copilot & Recall", "desc": "Turns off Windows Copilot sidebar/button and disables Recall AI snapshots.", "enabled": copilot_off and recall_off, "needs_admin": True},
         {"id": "disable_activity_history", "name": "Disable Activity History", "desc": "Stops Windows from logging and uploading your Activity Feed history.", "enabled": activity, "needs_admin": True},
         {"id": "disable_advertising_location", "name": "Disable Advertising ID & Location", "desc": "Turns off personalized ads ID and system-wide location tracking.", "enabled": adv_off and loc_off, "needs_admin": True},
         {"id": "disable_consumer_features", "name": "Disable Consumer Features", "desc": "Prevents Windows from auto-installing suggested promo apps.", "enabled": consumer, "needs_admin": True},
@@ -2160,6 +2169,30 @@ def apply_winutil_tweak(tweak_id: str, enable: bool) -> tuple[bool, int, str]:
                 _delete_reg_value(hklm, path, "DODownloadMode")
             return True, 200, f"Delivery Optimization P2P {'disabled' if enable else 'restored to default'}."
 
+        if tweak_id == "disable_copilot_recall":
+            cop_path = r"SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot"
+            ai_path = r"SOFTWARE\Policies\Microsoft\Windows\WindowsAI"
+            adv_path = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
+            if enable:
+                _write_reg_dword(hkcu, cop_path, "TurnOffWindowsCopilot", 1)
+                _write_reg_dword(hkcu, adv_path, "ShowCopilotButton", 0)
+                _write_reg_dword(hkcu, ai_path, "DisableAIDataAnalysis", 1)
+                try:
+                    _write_reg_dword(hklm, cop_path, "TurnOffWindowsCopilot", 1)
+                    _write_reg_dword(hklm, ai_path, "DisableAIDataAnalysis", 1)
+                except OSError:
+                    pass
+            else:
+                _delete_reg_value(hkcu, cop_path, "TurnOffWindowsCopilot")
+                _delete_reg_value(hkcu, adv_path, "ShowCopilotButton")
+                _delete_reg_value(hkcu, ai_path, "DisableAIDataAnalysis")
+                try:
+                    _delete_reg_value(hklm, cop_path, "TurnOffWindowsCopilot")
+                    _delete_reg_value(hklm, ai_path, "DisableAIDataAnalysis")
+                except OSError:
+                    pass
+            return True, 200, f"Copilot & Recall {'disabled' if enable else 'restored to default'} (restart Explorer or sign out to refresh taskbar)."
+
         if tweak_id == "services_manual":
             target_mode = "demand" if enable else "auto"
             changed = 0
@@ -2180,6 +2213,92 @@ def apply_winutil_tweak(tweak_id: str, enable: bool) -> tuple[bool, int, str]:
         if getattr(exc, "winerror", 0) == 5:
             return False, 403, "Run Bonjohr Optimizer as Administrator to apply this tweak."
         return False, 500, str(exc)
+
+
+_WIN_ESSENTIALS: list[dict[str, str]] = [
+    {"id": "Appest.TickTick", "name": "TickTick", "category": "Productivity", "manager": "winget", "desc": "To-do list, calendar & habit tracker"},
+    {"id": "Notion.Notion", "name": "Notion", "category": "Productivity", "manager": "winget", "desc": "All-in-one notes, docs & workspace"},
+    {"id": "7zip.7zip", "name": "7-Zip", "category": "Tools", "manager": "winget", "desc": "Fast open-source archive manager"},
+    {"id": "VideoLAN.VLC", "name": "VLC Media Player", "category": "Media", "manager": "winget", "desc": "Plays virtually any video or audio file"},
+    {"id": "Discord.Discord", "name": "Discord", "category": "Chat", "manager": "winget", "desc": "Voice, video & community chat"},
+    {"id": "Valve.Steam", "name": "Steam", "category": "Gaming", "manager": "winget", "desc": "PC gaming store & library"},
+    {"id": "OBSProject.OBSStudio", "name": "OBS Studio", "category": "Media", "manager": "winget", "desc": "Screen recording & live streaming"},
+    {"id": "Notepad++.Notepad++", "name": "Notepad++", "category": "Dev", "manager": "winget", "desc": "Fast lightweight text & code editor"},
+    {"id": "Microsoft.VisualStudioCode", "name": "VS Code", "category": "Dev", "manager": "winget", "desc": "Popular extensible code editor"},
+    {"id": "Git.Git", "name": "Git", "category": "Dev", "manager": "winget", "desc": "Distributed version control system"},
+    {"id": "Google.Chrome", "name": "Google Chrome", "category": "Browser", "manager": "winget", "desc": "Fast web browser"},
+    {"id": "Mozilla.Firefox", "name": "Firefox", "category": "Browser", "manager": "winget", "desc": "Privacy-focused open-source browser"},
+    {"id": "Spotify.Spotify", "name": "Spotify", "category": "Media", "manager": "winget", "desc": "Music & podcast streaming"},
+    {"id": "Telegram.TelegramDesktop", "name": "Telegram", "category": "Chat", "manager": "winget", "desc": "Fast cloud messaging app"},
+    {"id": "qBittorrent.qBittorrent", "name": "qBittorrent", "category": "Tools", "manager": "winget", "desc": "Open-source torrent client"},
+]
+_WIN_ESSENTIALS_BY_ID = {x["id"]: x for x in _WIN_ESSENTIALS}
+
+
+def get_essential_apps() -> list[dict[str, Any]]:
+    installed_ids: set[str] = set()
+    try:
+        data = list_installed_apps()
+        for app in (data.get("flatpak") or []):
+            aid = str(app.get("id") or "").strip().lower()
+            if aid:
+                installed_ids.add(aid)
+    except Exception:
+        pass
+    return [{**entry, "installed": entry["id"].lower() in installed_ids} for entry in _WIN_ESSENTIALS]
+
+
+def execute_essentials_install_job(job_id: str, ids: list[str]) -> None:
+    if not shutil.which("winget"):
+        append_job_log(job_id, "winget is not available on this system.")
+        finish_job(job_id, "error", {"error": "no_winget"})
+        return
+    errors = 0
+    for app_id in ids:
+        entry = _WIN_ESSENTIALS_BY_ID.get(app_id)
+        if not entry:
+            continue
+        append_job_log(job_id, f"\n--- Installing {entry['name']} ({entry['id']}) ---")
+        rc = run_cmd_streaming(
+            job_id,
+            [
+                "winget", "install", "--id", entry["id"], "--exact",
+                "--accept-package-agreements", "--accept-source-agreements",
+            ],
+            timeout=600,
+        )
+        if rc != 0:
+            errors += 1
+            append_job_log(job_id, f"Failed to install {entry['name']} (exit {rc}).")
+        else:
+            append_job_log(job_id, f"Installed {entry['name']} ✓")
+    invalidate_cached("installed_apps")
+    finish_job(job_id, "done" if errors == 0 else "error", {"errors": errors, "count": len(ids)})
+
+
+def execute_win_repair_job(job_id: str) -> None:
+    if os.name != "nt":
+        append_job_log(job_id, "Windows repair tools are only supported on Windows.")
+        finish_job(job_id, "error", {"error": "unsupported"})
+        return
+    steps = [
+        ("Running DISM RestoreHealth (may take several minutes)", ["dism", "/Online", "/Cleanup-Image", "/RestoreHealth"]),
+        ("Running System File Checker (sfc /scannow)", ["sfc", "/scannow"]),
+    ]
+    errors = 0
+    for label, cmd in steps:
+        append_job_log(job_id, f"\n--- {label} ---")
+        rc = run_cmd_streaming(job_id, cmd, timeout=1800)
+        if rc != 0:
+            errors += 1
+            append_job_log(job_id, f"Step finished with exit code {rc}.")
+    append_job_log(
+        job_id,
+        "\nWindows repair complete!"
+        if errors == 0
+        else "\nRepair finished with errors — run Bonjohr Optimizer as Administrator and check the log above.",
+    )
+    finish_job(job_id, "done" if errors == 0 else "error", {"errors": errors})
 
 
 def get_runtimes_status() -> list[dict[str, Any]]:
@@ -4147,6 +4266,8 @@ class BonjohrWinHandler(BaseHTTPRequestHandler):
             self.send_json({"items": scan_cleanup()})
         elif path == "/api/apps":
             self.send_json(list_installed_apps())
+        elif path == "/api/apps/essentials":
+            self.send_json({"items": get_essential_apps()})
         elif path == "/api/updates/check":
             self.send_json(check_updates())
         elif path == "/api/runtimes/status":
@@ -4492,6 +4613,22 @@ class BonjohrWinHandler(BaseHTTPRequestHandler):
         elif path == "/api/antivirus/enable-realtime":
             job_id = create_job("Enable Defender Real-Time Protection", "Set-MpPreference -DisableRealtimeMonitoring $false")
             threading.Thread(target=execute_av_enable_rtp_job, args=(job_id,), daemon=True).start()
+            self.send_json({"job_id": job_id})
+        elif path == "/api/win/repair":
+            job_id = create_job("Repair Windows (DISM + SFC)", "DISM /Online /Cleanup-Image /RestoreHealth && sfc /scannow")
+            threading.Thread(target=execute_win_repair_job, args=(job_id,), daemon=True).start()
+            self.send_json({"job_id": job_id})
+        elif path == "/api/apps/essentials/install":
+            raw_ids = body.get("ids") or []
+            if not isinstance(raw_ids, list):
+                self.send_json({"error": "Invalid app list."}, status=400)
+                return
+            ids = [str(x).strip() for x in raw_ids if str(x).strip() in _WIN_ESSENTIALS_BY_ID]
+            if not ids:
+                self.send_json({"error": "No valid apps selected."}, status=400)
+                return
+            job_id = create_job(f"Install {len(ids)} Essential App(s)", f"winget install: {', '.join(ids)}")
+            threading.Thread(target=execute_essentials_install_job, args=(job_id, ids), daemon=True).start()
             self.send_json({"job_id": job_id})
         else:
             self.send_json({"error": "Not found"}, status=404)

@@ -13,7 +13,8 @@ const VIEW_META = {
   settings: ["Settings", "Customize meters, updates, autostart, auto RAM trim & layout"],
 };
 
-const FAST_REFRESH_MS = 2000;
+const FAST_REFRESH_MS = 3000;
+const LIVE_STATS_VIEWS = new Set(["overview", "taskmanager"]);
 
 const DEFAULT_SETTINGS = {
   meterStyle: "line",
@@ -201,10 +202,32 @@ function applySettings() {
   }
 }
 
+function syncStatsBadge(active) {
+  const badge = document.querySelector(".topbar-badges .live-dot");
+  if (!badge) return;
+  badge.style.opacity = active ? "" : "0.55";
+  const dot = badge.querySelector("i");
+  if (dot) dot.style.background = active ? "var(--emerald)" : "#64748b";
+  if (dot) dot.style.boxShadow = active ? "0 0 8px var(--emerald)" : "none";
+  // Update label text node without removing the <i> dot
+  const nodes = Array.from(badge.childNodes);
+  const textNode = nodes.find((n) => n.nodeType === Node.TEXT_NODE);
+  if (textNode) textNode.textContent = active ? "Live" : "Paused";
+}
+
 function restartStatsTimer() {
-  if (statsTimer) clearInterval(statsTimer);
+  if (statsTimer) {
+    clearInterval(statsTimer);
+    statsTimer = null;
+  }
+  const active = !document.hidden && LIVE_STATS_VIEWS.has(currentView);
+  syncStatsBadge(active);
+  if (!active) return;
   statsTimer = setInterval(() => {
-    if (document.hidden) return;
+    if (document.hidden || !LIVE_STATS_VIEWS.has(currentView)) {
+      restartStatsTimer();
+      return;
+    }
     refreshStats();
     if (currentView === "taskmanager" && !tmPaused) {
       loadTaskManager();
@@ -213,7 +236,8 @@ function restartStatsTimer() {
 }
 
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) {
+  restartStatsTimer();
+  if (!document.hidden && LIVE_STATS_VIEWS.has(currentView)) {
     refreshStats();
     if (currentView === "taskmanager" && !tmPaused) loadTaskManager();
   }
@@ -346,17 +370,20 @@ function pollJob(jobId, onDone) {
 }
 
 function switchAppSection(section) {
-  const sec = section === "update" ? "update" : "remove";
+  const sec = section === "update" ? "update" : (section === "essentials" ? "essentials" : "remove");
   document.querySelectorAll("#appSectionTabs [data-app-section]").forEach((b) =>
     b.classList.toggle("active", b.dataset.appSection === sec)
   );
   document.getElementById("appSec-remove")?.classList.toggle("active", sec === "remove");
   document.getElementById("appSec-update")?.classList.toggle("active", sec === "update");
+  document.getElementById("appSec-essentials")?.classList.toggle("active", sec === "essentials");
   if (sec === "remove") {
     if (installedApps.flatpak.length === 0 && installedApps.brew.length === 0) loadApps();
     if (window.__platformMeta?.platform === "windows") loadWinBloat();
   } else if (sec === "update" && window.__platformMeta?.platform === "windows") {
     loadRuntimes();
+  } else if (sec === "essentials") {
+    loadEssentials();
   }
 }
 
@@ -391,6 +418,8 @@ function switchView(view) {
     switchAppSection(activeSec);
   }
   if (view === "taskmanager") loadTaskManager();
+  if (view === "overview") refreshStats();
+  restartStatsTimer();
   if (view === "startup") loadStartupApps();
   if (view === "tweaks") {
     loadTweaks();
@@ -1795,6 +1824,130 @@ async function runAvJob(endpoint, payload, startMsg) {
   }
 }
 
+document.getElementById("btnWinRepair")?.addEventListener("click", async () => {
+  const btn = document.getElementById("btnWinRepair");
+  if (!btn || btn.disabled) return;
+  btn.disabled = true;
+  btn.textContent = "Repairing…";
+  toast("Starting DISM + SFC repair (this can take several minutes)…", "info");
+  try {
+    const res = await api("/api/win/repair", { method: "POST", body: "{}" });
+    await new Promise((resolve) => pollJob(res.job_id, (job) => {
+      if (job?.status === "done") toast("Windows repair complete!", "ok");
+      else toast("Repair finished with errors — check Activity Log.", "err");
+      resolve();
+    }));
+  } catch (err) {
+    toast(`Repair error: ${err.message}`, "err");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Repair Windows";
+  }
+});
+
+let _essentialsItems = [];
+const _essentialsSelected = new Set();
+
+function syncEssentialsBtn() {
+  const btn = document.getElementById("btnInstallEssentials");
+  if (!btn) return;
+  const n = _essentialsSelected.size;
+  btn.disabled = n === 0;
+  btn.textContent = `Install Selected (${n})`;
+}
+
+function renderEssentials() {
+  const grid = document.getElementById("essentialsGrid");
+  if (!grid) return;
+  if (!_essentialsItems.length) {
+    grid.innerHTML = `<div class="muted">No essential apps listed.</div>`;
+    return;
+  }
+  grid.innerHTML = _essentialsItems.map((it) => {
+    const checked = _essentialsSelected.has(it.id);
+    return `<label class="choice-card${checked ? " active" : ""}" style="flex-direction:row;align-items:flex-start;gap:10px;cursor:${it.installed ? "default" : "pointer"};opacity:${it.installed ? "0.72" : "1"}">
+      <input type="checkbox" class="ess-chk" data-ess-id="${escapeHtml(it.id)}" ${checked ? "checked" : ""} ${it.installed ? "disabled" : ""} style="margin-top:3px" />
+      <div style="min-width:0;flex:1">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+          <strong style="font-size:13.5px">${escapeHtml(it.name)}</strong>
+          <span class="chip ${it.installed ? "emerald-chip" : ""}" style="font-size:10.5px;padding:2px 7px">${it.installed ? "Installed ✓" : escapeHtml(it.category || it.manager)}</span>
+        </div>
+        <span class="muted" style="font-size:11.5px;display:block;margin-top:3px">${escapeHtml(it.desc || "")}</span>
+      </div>
+    </label>`;
+  }).join("");
+  syncEssentialsBtn();
+}
+
+async function loadEssentials() {
+  const grid = document.getElementById("essentialsGrid");
+  const hint = document.getElementById("essentialsHint");
+  if (!grid) return;
+  const isWin = window.__platformMeta?.platform === "windows";
+  if (hint) {
+    hint.textContent = isWin
+      ? "Pick popular apps (including TickTick & Notion) and install them in one click via Winget."
+      : "Pick popular apps (including TickTick & Notion via Cohesion) and install them via Flathub / Homebrew.";
+  }
+  grid.innerHTML = `<div class="muted">Checking installed apps…</div>`;
+  try {
+    const data = await api("/api/apps/essentials");
+    _essentialsItems = data.items || [];
+    for (const id of Array.from(_essentialsSelected)) {
+      const match = _essentialsItems.find((x) => x.id === id);
+      if (!match || match.installed) _essentialsSelected.delete(id);
+    }
+    renderEssentials();
+  } catch (err) {
+    grid.innerHTML = `<div class="muted">Failed to load essentials: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+document.getElementById("essentialsGrid")?.addEventListener("change", (e) => {
+  const chk = e.target.closest(".ess-chk");
+  if (!chk) return;
+  const id = chk.dataset.essId;
+  if (chk.checked) _essentialsSelected.add(id);
+  else _essentialsSelected.delete(id);
+  chk.closest(".choice-card")?.classList.toggle("active", chk.checked);
+  syncEssentialsBtn();
+});
+
+document.getElementById("btnRefreshEssentials")?.addEventListener("click", loadEssentials);
+document.getElementById("btnEssentialsSelectMissing")?.addEventListener("click", () => {
+  const missing = _essentialsItems.filter((x) => !x.installed);
+  if (!missing.length) {
+    toast("All essential apps are already installed!", "ok");
+    return;
+  }
+  const allPicked = missing.every((x) => _essentialsSelected.has(x.id));
+  _essentialsSelected.clear();
+  if (!allPicked) missing.forEach((x) => _essentialsSelected.add(x.id));
+  renderEssentials();
+});
+
+document.getElementById("btnInstallEssentials")?.addEventListener("click", async () => {
+  const ids = Array.from(_essentialsSelected);
+  if (!ids.length) return;
+  const btn = document.getElementById("btnInstallEssentials");
+  btn.disabled = true;
+  btn.textContent = "Installing…";
+  toast(`Installing ${ids.length} essential app(s)…`, "info");
+  try {
+    const res = await api("/api/apps/essentials/install", { method: "POST", body: JSON.stringify({ ids }) });
+    await new Promise((resolve) => pollJob(res.job_id, (job) => {
+      if (job?.status === "done") toast("Essential apps installed!", "ok");
+      else toast("Some installs failed — check Activity Log.", "err");
+      resolve();
+    }));
+    _essentialsSelected.clear();
+    await loadEssentials();
+  } catch (err) {
+    toast(`Install error: ${err.message}`, "err");
+    syncEssentialsBtn();
+  }
+});
+
 document.getElementById("btnAvRefresh")?.addEventListener("click", () => loadAntivirusStatus(true));
 document.getElementById("btnAvQuickScan")?.addEventListener("click", () => runAvJob("/api/antivirus/scan", { type: "quick" }, "Starting Defender Quick Scan…"));
 document.getElementById("btnAvFullScan")?.addEventListener("click", () => runAvJob("/api/antivirus/scan", { type: "full" }, "Starting Defender Full Scan…"));
@@ -2489,7 +2642,7 @@ function applyPlatformMeta(meta) {
   VIEW_META.startup[1] = meta.startup_sub || VIEW_META.startup[1];
   const sub = document.querySelector(".brand-sub");
   if (sub) {
-    const ver = document.getElementById("brandVersion")?.textContent || "1.8.7";
+    const ver = document.getElementById("brandVersion")?.textContent || "1.8.8";
     sub.innerHTML = `${escapeHtml(meta.brand_sub || "Windows Optimizer")} · <span id="brandVersion">${escapeHtml(ver)}</span>`;
   }
   const autostartStrong = document.querySelector("#setAutostart")?.closest(".setting-row")?.querySelector("strong");
@@ -2552,6 +2705,9 @@ function applyPlatformMeta(meta) {
 
   const avCard = document.getElementById("winAntivirusCard");
   if (avCard) avCard.classList.remove("hidden");
+
+  const repCard = document.getElementById("winRepairCard");
+  if (repCard) repCard.classList.remove("hidden");
 
   // Windows-only Bloatware Remover section inside App Remove
   const bloatCard = document.getElementById("winBloatCard");
@@ -2641,7 +2797,7 @@ async function loadAppSettings() {
         }
       }
     }
-    const verLabel = s.app_version_label || "1.8.7";
+    const verLabel = s.app_version_label || "1.8.8";
     const withV = (v) => (v && !/^[vV]/.test(v) ? `V${v}` : v);
     document.getElementById("brandVersion").textContent = verLabel;
     document.getElementById("appVersionBadge").textContent = withV(verLabel);
