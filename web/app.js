@@ -2563,9 +2563,6 @@ document.getElementById("btnCheckProgramUpdate").addEventListener("click", async
   btn.disabled = true;
   msg.textContent = "Checking for updates…";
   try {
-    // Save latest URL input first if changed
-    const url = document.getElementById("setUpdateUrl").value.trim();
-    await api("/api/settings/app", { method: "POST", body: JSON.stringify({ update_url: url }) });
     const res = await api("/api/app/update-check");
     _selfUpdateAvailable = Boolean(res.update_available);
     syncSelfUpdateButton(
