@@ -2643,7 +2643,7 @@ document.getElementById("btnCheckProgramUpdate").addEventListener("click", async
     if (!res.update_available) {
       syncSelfUpdateButton("You are already on the latest version.");
       setUpdateMsg(res.message || `Version ${res.current_label} installed.`);
-      toast(`Up to date (${res.current_label}).`, "ok");
+      toast(`Up to date — ${res.current_label}.`, "ok");
       btn.disabled = false;
       return;
     }
@@ -2668,7 +2668,7 @@ document.getElementById("btnCheckProgramUpdate").addEventListener("click", async
         if (job.result?.up_to_date) {
           _selfUpdateAvailable = false;
           syncSelfUpdateButton("You are already on the latest version.");
-          setUpdateMsg(`You are on the latest version (${res.current_label}).`);
+          setUpdateMsg(`You are on the latest version — ${res.current_label}.`);
         } else {
           const ver = job.result?.version || res.latest_label;
           _selfUpdateAvailable = true;

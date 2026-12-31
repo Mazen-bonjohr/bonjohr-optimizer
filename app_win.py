@@ -2619,13 +2619,13 @@ class AppSettings:
                     base["latest_label"] = best_label
                     if _parse_version_tuple(best) > _parse_version_tuple(APP_VERSION):
                         base["update_available"] = True
-                        base["message"] = f"Update available: {best_label} (installed: {APP_VERSION_LABEL}). Click Update Now."
+                        base["message"] = f"Update available: {best_label} — installed: {APP_VERSION_LABEL}. Click Update Now."
                         return base
                 if local_sha and remote_sha and local_sha != remote_sha:
                     base["update_available"] = True
                     base["message"] = f"New update available on GitHub ({remote_sha[:7]}). Click Update Now."
                     return base
-                base["message"] = f"You are on the latest version ({APP_VERSION_LABEL})."
+                base["message"] = f"You are on the latest version — {APP_VERSION_LABEL}."
                 return base
         try:
             data = None
@@ -2648,7 +2648,7 @@ class AppSettings:
             base["latest_version"] = latest.lstrip("v")
             base["latest_label"] = latest_label
             base["update_available"] = avail
-            base["message"] = f"Update available: {latest_label} (installed: {APP_VERSION_LABEL})" if avail else f"You are on the latest version ({APP_VERSION_LABEL})."
+            base["message"] = f"Update available: {latest_label} — installed: {APP_VERSION_LABEL}" if avail else f"You are on the latest version — {APP_VERSION_LABEL}."
             return base
         except Exception as exc:
             base["message"] = f"Could not check update URL: {exc}"
@@ -3339,7 +3339,7 @@ def _download_and_extract_zip_update(job_id: str) -> tuple[Path, Path, str] | No
     latest_raw = str(data.get("version") or data.get("tag_name") or "").strip()
     latest_label = latest_raw if latest_raw.startswith("v") else (f"v{latest_raw}" if latest_raw else "latest")
     if latest_raw and _parse_version_tuple(latest_raw) <= _parse_version_tuple(APP_VERSION):
-        append_job_log(job_id, f"Already up to date ({APP_VERSION_LABEL}) — no update needed.")
+        append_job_log(job_id, f"Already up to date — {APP_VERSION_LABEL}, no update needed.")
         finish_job(job_id, "done", {"restarting": False, "up_to_date": True})
         return None
 

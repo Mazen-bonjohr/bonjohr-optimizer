@@ -2376,13 +2376,13 @@ class AppSettings:
                     base["latest_label"] = best_label
                     if _parse_version_tuple(best) > _parse_version_tuple(APP_VERSION):
                         base["update_available"] = True
-                        base["message"] = f"Update available: {best_label} (installed: {APP_VERSION_LABEL}). Click Update Now."
+                        base["message"] = f"Update available: {best_label} — installed: {APP_VERSION_LABEL}. Click Update Now."
                         return base
                 if local_sha and remote_sha and local_sha != remote_sha:
                     base["update_available"] = True
                     base["message"] = f"New update available on GitHub ({remote_sha[:7]}). Click Update Now."
                     return base
-                base["message"] = f"You are on the latest version ({APP_VERSION_LABEL})."
+                base["message"] = f"You are on the latest version — {APP_VERSION_LABEL}."
                 return base
         try:
             data = None
@@ -2413,9 +2413,9 @@ class AppSettings:
             base["notes"] = str(data.get("notes") or data.get("body") or "").strip()[:1000]
             base["download_url"] = str(data.get("url") or data.get("html_url") or "").strip()
             base["message"] = (
-                f"Update available: {latest_label} (installed: {APP_VERSION_LABEL})"
+                f"Update available: {latest_label} — installed: {APP_VERSION_LABEL}"
                 if avail
-                else f"You are on the latest version ({APP_VERSION_LABEL})."
+                else f"You are on the latest version — {APP_VERSION_LABEL}."
             )
             return base
         except Exception as exc:
