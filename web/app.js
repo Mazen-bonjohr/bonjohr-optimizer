@@ -2591,13 +2591,31 @@ document.getElementById("setUpdateUrl").addEventListener("change", async (e) => 
   }
 });
 
-let _selfUpdateAvailable = false; // only enabled when Check Updates finds a newer version
+let _selfUpdateAvailable = false; // only enabled when update is ready to install
+function setUpdateMsg(text, tone = "") {
+  const msg = document.getElementById("appUpdateMsg");
+  if (!msg) return;
+  msg.textContent = text;
+  if (tone === "ok") {
+    msg.style.color = "#34d399";
+    msg.style.fontWeight = "600";
+  } else if (tone === "info") {
+    msg.style.color = "#38bdf8";
+    msg.style.fontWeight = "500";
+  } else if (tone === "err") {
+    msg.style.color = "#fb7185";
+    msg.style.fontWeight = "500";
+  } else {
+    msg.style.color = "";
+    msg.style.fontWeight = "";
+  }
+}
 function syncSelfUpdateButton(customTitle = "") {
   const selfBtn = document.getElementById("btnSelfUpdate");
   if (!selfBtn) return;
   const enabled = Boolean(_selfUpdateAvailable);
   selfBtn.disabled = !enabled;
-  selfBtn.title = customTitle || (enabled ? "Update to the latest version." : "No update available — click Check Updates first.");
+  selfBtn.title = customTitle || (enabled ? "Update is ready — click to install and restart." : "No ready update yet — click Check Updates first.");
 }
 syncSelfUpdateButton();
 
@@ -2610,27 +2628,63 @@ document.getElementById("setUpdateUrl")?.addEventListener("input", () => {
 
 document.getElementById("btnCheckProgramUpdate").addEventListener("click", async () => {
   const btn = document.getElementById("btnCheckProgramUpdate");
-  const msg = document.getElementById("appUpdateMsg");
   const badge = document.getElementById("appVersionBadge");
+  const isWin = window.__platformMeta?.platform === "windows";
   btn.disabled = true;
-  msg.textContent = "Checking for updates…";
+  _selfUpdateAvailable = false;
+  syncSelfUpdateButton("Checking for updates…");
+  setUpdateMsg("Checking for updates…");
   try {
     const res = await api("/api/app/update-check");
-    _selfUpdateAvailable = Boolean(res.update_available);
-    syncSelfUpdateButton(
-      _selfUpdateAvailable
-        ? `Update to ${res.latest_label}`
-        : "You are already on the latest version."
-    );
-    msg.textContent = res.message || `Version ${res.current_label} installed.`;
     badge.textContent = res.update_available ? `${res.current_label} → ${res.latest_label}` : res.current_label;
-    toast(res.update_available ? `New version ${res.latest_label} available!` : `Up to date (${res.current_label}).`, res.update_available ? "info" : "ok");
+    if (!res.update_available) {
+      syncSelfUpdateButton("You are already on the latest version.");
+      setUpdateMsg(res.message || `Version ${res.current_label} installed.`);
+      toast(`Up to date (${res.current_label}).`, "ok");
+      btn.disabled = false;
+      return;
+    }
+
+    if (!isWin) {
+      _selfUpdateAvailable = true;
+      syncSelfUpdateButton(`Update to ${res.latest_label}`);
+      setUpdateMsg(`✓ Update ${res.latest_label} available! Click Update Now.`, "ok");
+      toast(`New version ${res.latest_label} available!`, "info");
+      btn.disabled = false;
+      return;
+    }
+
+    // Windows: automatically download & stage immediately; enable Update Now once ready
+    setUpdateMsg(`Found ${res.latest_label}! Downloading update now…`, "info");
+    syncSelfUpdateButton(`Downloading ${res.latest_label}…`);
+    toast(`New version ${res.latest_label} found — downloading automatically…`, "info");
+    const stageRes = await api("/api/app/update-stage", { method: "POST", body: "{}" });
+    pollJob(stageRes.job_id, (job) => {
+      btn.disabled = false;
+      if (job.status === "done") {
+        if (job.result?.up_to_date) {
+          _selfUpdateAvailable = false;
+          syncSelfUpdateButton("You are already on the latest version.");
+          setUpdateMsg(`You are on the latest version (${res.current_label}).`);
+        } else {
+          const ver = job.result?.version || res.latest_label;
+          _selfUpdateAvailable = true;
+          syncSelfUpdateButton(`Install ${ver} and restart`);
+          setUpdateMsg(`✓ Update ${ver} downloaded and ready to install! Click "Update Now".`, "ok");
+          toast(`Update ${ver} ready to install! Click Update Now.`, "ok");
+        }
+      } else {
+        _selfUpdateAvailable = false;
+        syncSelfUpdateButton("Download failed — try Check Updates again.");
+        setUpdateMsg("Failed to download update — check Activity Log.", "err");
+        toast("Failed to download update.", "err");
+      }
+    });
   } catch (err) {
     _selfUpdateAvailable = false;
     syncSelfUpdateButton("Update check failed — try again.");
-    msg.textContent = `Update check failed: ${err.message}`;
+    setUpdateMsg(`Update check failed: ${err.message}`, "err");
     toast(err.message, "err");
-  } finally {
     btn.disabled = false;
   }
 });
@@ -2696,10 +2750,9 @@ document.getElementById("btnSyncGitHub")?.addEventListener("click", async () => 
 
 document.getElementById("btnSelfUpdate").addEventListener("click", async () => {
   const btn = document.getElementById("btnSelfUpdate");
-  const msg = document.getElementById("appUpdateMsg");
   if (!_selfUpdateAvailable) return;
   btn.disabled = true;
-  if (msg) msg.textContent = "Downloading and applying update from GitHub…";
+  setUpdateMsg("Installing update and restarting…", "info");
   try {
     const res = await api("/api/app/self-update", { method: "POST", body: "{}" });
     pollJob(res.job_id, (job) => {
@@ -2707,25 +2760,26 @@ document.getElementById("btnSelfUpdate").addEventListener("click", async () => {
         _selfUpdateAvailable = false;
         syncSelfUpdateButton("You are already on the latest version.");
         if (job.result?.self_updating) {
-          if (msg) msg.textContent = "Update downloaded! Closing to apply & restart…";
-          toast("Update downloaded! Restarting…", "ok");
+          setUpdateMsg("✓ Applying update and restarting…", "ok");
+          toast("Applying update and restarting…", "ok");
           triggerSelfUpdateClose();
         } else if (job.result?.up_to_date) {
-          if (msg) msg.textContent = "Already up to date with GitHub.";
+          setUpdateMsg("Already up to date with GitHub.");
           toast("Already up to date with GitHub.", "ok");
         } else {
-          if (msg) msg.textContent = "Updated from GitHub! Restarting…";
+          setUpdateMsg("✓ Updated from GitHub! Restarting…", "ok");
           toast("Updated from GitHub! Restarting…", "ok");
           if (window.chrome && window.chrome.webview) {
             setTimeout(() => window.chrome.webview.postMessage("restart"), 200);
           }
         }
       } else {
-        if (msg) msg.textContent = "Update failed — check Activity Log.";
+        setUpdateMsg("Update failed — check Activity Log.", "err");
         syncSelfUpdateButton();
       }
     });
   } catch (err) {
+    setUpdateMsg(`Update failed: ${err.message}`, "err");
     syncSelfUpdateButton();
     toast(err.message, "err");
   }

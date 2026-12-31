@@ -3293,7 +3293,11 @@ def scan_orphan_leftovers() -> list[dict[str, Any]]:
     return orphans[:40]
 
 
-def _execute_zip_self_update(job_id: str) -> None:
+_staged_lock = threading.Lock()
+_staged_update: dict[str, Any] | None = None
+
+
+def _download_and_extract_zip_update(job_id: str) -> tuple[Path, Path, str] | None:
     with _app_settings._lock:
         raw_url = _app_settings._config.get("update_url", "").strip()
     gh_repo = _extract_github_repo(raw_url) or _detect_git_github_repo() or DEFAULT_GITHUB_REPO
@@ -3305,7 +3309,7 @@ def _execute_zip_self_update(job_id: str) -> None:
     if not api_url or not api_url.startswith("https://"):
         append_job_log(job_id, "ERROR: No valid GitHub repo or update URL configured.")
         finish_job(job_id, "error", {"reason": "no_url"})
-        return
+        return None
 
     append_job_log(job_id, f"Checking latest release from {gh_repo or api_url}...")
     data: dict[str, Any] | None = None
@@ -3330,14 +3334,14 @@ def _execute_zip_self_update(job_id: str) -> None:
         if data is None:
             append_job_log(job_id, f"ERROR: Could not fetch release metadata: {exc}")
             finish_job(job_id, "error", {"reason": "metadata_failed"})
-            return
+            return None
 
     latest_raw = str(data.get("version") or data.get("tag_name") or "").strip()
     latest_label = latest_raw if latest_raw.startswith("v") else (f"v{latest_raw}" if latest_raw else "latest")
     if latest_raw and _parse_version_tuple(latest_raw) <= _parse_version_tuple(APP_VERSION):
         append_job_log(job_id, f"Already up to date ({APP_VERSION_LABEL}) — no update needed.")
         finish_job(job_id, "done", {"restarting": False, "up_to_date": True})
-        return
+        return None
 
     dl_url = ""
     assets = data.get("assets") if isinstance(data.get("assets"), list) else []
@@ -3368,7 +3372,7 @@ def _execute_zip_self_update(job_id: str) -> None:
     if not dl_url or not dl_url.startswith("https://"):
         append_job_log(job_id, "ERROR: No downloadable ZIP package found in the latest release.")
         finish_job(job_id, "error", {"reason": "no_asset"})
-        return
+        return None
 
     tmp_root = Path(tempfile.gettempdir()) / f"bonjohr-update-{uuid.uuid4().hex[:8]}"
     zip_path = tmp_root / "update.zip"
@@ -3418,7 +3422,16 @@ def _execute_zip_self_update(job_id: str) -> None:
                 src_dir = matches[0].parent
         if src_dir is None or not (src_dir / "web" / "index.html").is_file():
             raise ValueError("Update ZIP is missing app_win.py or web/index.html.")
+        return tmp_root, src_dir, latest_label
+    except Exception as exc:
+        shutil.rmtree(tmp_root, ignore_errors=True)
+        append_job_log(job_id, f"ERROR: Self-update download failed: {exc}")
+        finish_job(job_id, "error", {"reason": str(exc)})
+        return None
 
+
+def _apply_staged_zip_update(job_id: str, tmp_root: Path, src_dir: Path, latest_label: str) -> None:
+    try:
         def _ps_quote(p: Path | str) -> str:
             return "'" + str(p).replace("'", "''") + "'"
 
@@ -3509,6 +3522,54 @@ def _execute_zip_self_update(job_id: str) -> None:
         finish_job(job_id, "error", {"reason": str(exc)})
 
 
+def execute_stage_update_job(job_id: str) -> None:
+    global _staged_update
+    if (BASE_DIR / ".git").exists() and shutil.which("git"):
+        rc = run_cmd_streaming(job_id, ["git", "-C", str(BASE_DIR), "fetch", "origin", "--tags"], timeout=60)
+        if rc == 0:
+            with _staged_lock:
+                _staged_update = {"mode": "git", "ready": True, "version": "latest"}
+            append_job_log(job_id, "\nUpdate downloaded and ready to install! Click Update Now.")
+            finish_job(job_id, "done", {"ready": True, "mode": "git"})
+        else:
+            finish_job(job_id, "error", {"exit_code": rc})
+        return
+
+    with _staged_lock:
+        existing = _staged_update
+    if existing and existing.get("mode") == "zip" and Path(existing["src_dir"]).is_dir():
+        ver = str(existing.get("version") or "latest")
+        append_job_log(job_id, f"Update {ver} is already downloaded and ready to install!")
+        finish_job(job_id, "done", {"ready": True, "mode": "zip", "version": ver})
+        return
+
+    res = _download_and_extract_zip_update(job_id)
+    if res is None:
+        return
+    tmp_root, src_dir, latest_label = res
+    with _staged_lock:
+        old = _staged_update
+        _staged_update = {
+            "mode": "zip",
+            "tmp_root": tmp_root,
+            "src_dir": src_dir,
+            "version": latest_label,
+            "ready": True,
+        }
+    if old and old.get("mode") == "zip" and old.get("tmp_root") and old["tmp_root"] != tmp_root:
+        shutil.rmtree(old["tmp_root"], ignore_errors=True)
+    append_job_log(job_id, f"\nUpdate {latest_label} downloaded and ready to install! Click Update Now.")
+    finish_job(job_id, "done", {"ready": True, "mode": "zip", "version": latest_label})
+
+
+def _execute_zip_self_update(job_id: str) -> None:
+    res = _download_and_extract_zip_update(job_id)
+    if res is None:
+        return
+    tmp_root, src_dir, latest_label = res
+    _apply_staged_zip_update(job_id, tmp_root, src_dir, latest_label)
+
+
 def _spawn_detached_git_pull_and_relaunch(job_id: str) -> None:
     def _ps_quote(p: Path | str) -> str:
         return "'" + str(p).replace("'", "''") + "'"
@@ -3557,6 +3618,15 @@ def _spawn_detached_git_pull_and_relaunch(job_id: str) -> None:
 
 
 def execute_self_update_job(job_id: str) -> None:
+    global _staged_update
+    with _staged_lock:
+        staged = _staged_update
+        if staged and staged.get("mode") == "zip":
+            _staged_update = None
+    if staged and staged.get("mode") == "zip" and Path(staged["src_dir"]).is_dir():
+        append_job_log(job_id, f"Installing pre-downloaded update {staged.get('version', '')}...")
+        _apply_staged_zip_update(job_id, Path(staged["tmp_root"]), Path(staged["src_dir"]), str(staged.get("version") or "latest"))
+        return
     if (BASE_DIR / ".git").exists() and shutil.which("git"):
         rc = run_cmd_streaming(job_id, ["git", "-C", str(BASE_DIR), "pull", "--ff-only"], timeout=60)
         with _jobs_lock:
@@ -4102,6 +4172,12 @@ class BonjohrWinHandler(BaseHTTPRequestHandler):
                     removed += 1
                     freed += match["size_bytes"]
             self.send_json({"ok": True, "removed": removed, "freed_human": format_bytes(freed)})
+        elif path == "/api/app/update-stage":
+            use_git = (BASE_DIR / ".git").exists() and bool(shutil.which("git"))
+            cmd_label = "git fetch origin --tags" if use_git else "Download & extract GitHub release ZIP"
+            job_id = create_job("Download Update", cmd_label)
+            threading.Thread(target=execute_stage_update_job, args=(job_id,), daemon=True).start()
+            self.send_json({"job_id": job_id})
         elif path == "/api/app/self-update":
             use_git = (BASE_DIR / ".git").exists() and bool(shutil.which("git"))
             cmd_label = "git pull --ff-only" if use_git else "GitHub release ZIP auto-updater"
