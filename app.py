@@ -2664,15 +2664,41 @@ def _run_ping_series(host: str, count: int = 10) -> dict[str, Any]:
     }
 
 
+def _find_linux_smartctl() -> str | None:
+    p = shutil.which("smartctl")
+    if p:
+        return p
+    for cand in ("/usr/sbin/smartctl", "/sbin/smartctl", "/usr/bin/smartctl"):
+        if Path(cand).is_file():
+            return cand
+    return None
+
+
+def _read_nvme_hwmon_temp(dev_name: str) -> int | None:
+    try:
+        base = Path(f"/sys/block/{dev_name}/device")
+        for hw in base.glob("hwmon*/temp1_input"):
+            raw = hw.read_text(encoding="utf-8").strip()
+            if raw.lstrip("-").isdigit():
+                val = int(raw) // 1000
+                if 0 < val < 120:
+                    return val
+    except Exception:
+        pass
+    return None
+
+
 def _get_storage_health_uncached() -> dict[str, Any]:
     drives: list[dict[str, Any]] = []
+    smartctl_exe = _find_linux_smartctl()
+    is_root = hasattr(os, "geteuid") and os.geteuid() == 0
     rc, out, _ = run_cmd(["lsblk", "-J", "-d", "-o", "NAME,MODEL,SIZE,ROTA,TRAN"], timeout=6)
     if rc == 0 and out:
         try:
             data = json.loads(out)
             for dev in data.get("blockdevices", []):
-                name = dev.get("name", "")
-                if name.startswith("loop") or name.startswith("zram"):
+                name = str(dev.get("name") or "")
+                if not name or name.startswith(("loop", "zram", "sr")):
                     continue
                 size_s = str(dev.get("size") or "")
                 size_m = re.match(r"([0-9.]+)\s*([GMTP]?)", size_s.upper())
@@ -2685,18 +2711,65 @@ def _get_storage_health_uncached() -> dict[str, Any]:
                 tran = str(dev.get("tran") or "").upper()
                 media = "HDD" if rota else ("NVMe" if tran == "NVME" else "SSD")
                 health = "Healthy"
-                temp_c = None
-                life_pct = None
-                if shutil.which("smartctl"):
-                    rc2, s_out, _ = run_cmd(["smartctl", "-H", "-A", f"/dev/{name}"], timeout=6)
-                    if "FAILED" in (s_out or "").upper():
-                        health = "Unhealthy"
-                    tm = re.search(r"Temperature(?:_Celsius)?\s+.*?(\d+)\s*(?:Celsius|$)", s_out or "", re.IGNORECASE)
-                    if tm:
-                        temp_c = int(tm.group(1))
-                    wm = re.search(r"Percentage Used:\s*(\d+)%", s_out or "", re.IGNORECASE)
-                    if wm:
-                        life_pct = max(0, min(100, 100 - int(wm.group(1))))
+                temp_c: int | None = _read_nvme_hwmon_temp(name) if media == "NVMe" else None
+                life_pct: int | None = None
+                perf_pct: int = 100
+                power_hours: int | None = None
+                read_err: int | None = None
+                tbw_gb: float | None = None
+                source = "lsblk"
+
+                if smartctl_exe:
+                    rc2, s_out, _ = run_cmd([smartctl_exe, "-j", "-H", "-A", f"/dev/{name}"], timeout=8)
+                    if s_out:
+                        try:
+                            sd = json.loads(s_out)
+                            passed = (sd.get("smart_status") or {}).get("passed")
+                            if passed is False:
+                                health = "Unhealthy"
+                                perf_pct = 70
+                            if sd.get("temperature", {}).get("current"):
+                                temp_c = int(sd["temperature"]["current"])
+                            if sd.get("power_on_time", {}).get("hours") is not None:
+                                power_hours = int(sd["power_on_time"]["hours"])
+                            nvme_log = sd.get("nvme_smart_health_information_log") or {}
+                            if "data_units_written" in nvme_log:
+                                tbw_gb = round((int(nvme_log["data_units_written"]) * 512000) / (1024 ** 3), 1)
+                            if "percentage_used" in nvme_log:
+                                life_pct = max(0, min(100, 100 - int(nvme_log["percentage_used"])))
+                                source = "smartctl"
+                            if "media_errors" in nvme_log:
+                                me = int(nvme_log["media_errors"])
+                                read_err = me
+                                if me > 0:
+                                    perf_pct = max(10, perf_pct - min(60, me * 10))
+                            if life_pct is None:
+                                table = sd.get("ata_smart_attributes", {}).get("table") or []
+                                if media != "HDD":
+                                    for attr in table:
+                                        if attr.get("id") in (202, 231, 177, 233) and isinstance(attr.get("value"), int):
+                                            val = int(attr["value"])
+                                            if attr.get("id") == 202 and isinstance(attr.get("raw", {}).get("value"), int):
+                                                rv = int(attr["raw"]["value"])
+                                                life_pct = max(0, min(100, 100 - rv)) if 0 <= rv <= 100 else max(0, min(100, val))
+                                            else:
+                                                life_pct = max(0, min(100, val))
+                                            source = "smartctl"
+                                            break
+                                if life_pct is None and table:
+                                    bad = 0
+                                    for attr in table:
+                                        if attr.get("id") in (5, 197, 198):
+                                            rv = int((attr.get("raw") or {}).get("value") or 0)
+                                            bad += max(0, rv)
+                                    life_pct = max(0, 100 - min(100, bad * 5))
+                                    perf_pct = max(20, 100 - min(80, bad * 4))
+                                    source = "smartctl"
+                                    if read_err is None:
+                                        read_err = bad
+                        except Exception:
+                            pass
+
                 drives.append({
                     "name": str(dev.get("model") or f"/dev/{name}").strip(),
                     "bus": tran or "SATA",
@@ -2705,10 +2778,15 @@ def _get_storage_health_uncached() -> dict[str, Any]:
                     "size_gb": size_gb,
                     "temp_c": temp_c,
                     "life_pct": life_pct,
+                    "perf_pct": perf_pct,
+                    "power_hours": power_hours,
+                    "read_err": read_err,
+                    "tbw_gb": tbw_gb,
+                    "source": source,
                 })
         except Exception:
             pass
-    return {"drives": drives, "is_admin": os.geteuid() == 0 if hasattr(os, "geteuid") else False}
+    return {"drives": drives, "is_admin": is_root, "has_smartctl": bool(smartctl_exe)}
 
 
 def get_storage_health() -> dict[str, Any]:
