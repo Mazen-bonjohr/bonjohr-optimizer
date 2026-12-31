@@ -33,18 +33,17 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = (BASE_DIR / "web").resolve()
 AUTH_TOKEN = secrets.token_urlsafe(24)
 
-APP_VERSION = "1.8.3"
-APP_VERSION_LABEL = "v1.8.3"
+APP_VERSION = "1.8.4"
+APP_VERSION_LABEL = "v1.8.4"
 DEFAULT_GITHUB_REPO = "Mazen-bonjohr/bonjohr-optimizer"
 APP_CHANGELOG = [
+    "Merged App Remove & App Update into a unified App Manager section with tabs and live update count badge",
+    "Kept gauge arc and needle hub ring synced with the active theme color instead of clashing pink at 85%+",
     "Embedded requireAdministrator manifest in Bonjohr Optimizer.exe so it always runs as Administrator for every user automatically",
     "Fixed Update Now & F6 restart race by waiting for the old process PID to exit before relaunching, plus automatic detached git pull when Bonjohr Optimizer.exe updates",
     "Merged Exact Duplicate Files (SHA-256) inside the Orphan Leftovers tab in Storage & Tools",
     "Removed Source column from App Remove table for a cleaner layout",
     "Bundled portable smartctl 7.5 inside tools\\smartctl\\ — Disk Health % (Hard Disk Sentinel style) works out of the box",
-    "Hidden GitHub Repo / Update URL input so updates stay locked to Mazen-bonjohr/bonjohr-optimizer",
-    "Fixed standalone Windows ZIP self-update (no Git or .git folder needed) — Update Now & Sync download, replace & restart automatically",
-    "Added zero-Python-install portable runtime support (runtime\\python.exe + auto-download fallback in Bonjohr Optimizer.exe)",
 ]
 
 APP_CFG_PATH = HOME / ".config" / "bonjohr-optimizer" / "settings.json"
