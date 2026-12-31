@@ -40,16 +40,15 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = (BASE_DIR / "web").resolve()
 AUTH_TOKEN = secrets.token_urlsafe(24)
 
-APP_VERSION = "1.6.0"
-APP_VERSION_LABEL = "v1.6"
+APP_VERSION = "1.7.0"
+APP_VERSION_LABEL = "v1.7"
 APP_CHANGELOG = [
-    "Added System Health Score (0-100) + one-click Fix All & Before/After optimization summary card",
-    "Added Port Killer tab in Task Manager with svchost/explorer protection",
-    "Added Hardware Specs card (CPU, RAM speed/sticks, GPU, Motherboard, Storage) with one-click Copy Specs",
-    "Added Network Ping Stability test (10-packet avg, min/max, jitter & packet loss %)",
-    "Added Windows-only Essential Runtimes installer section inside App Update",
-    "Added Cross-Platform Profile Export/Import (Windows <-> Bazzite) and persistent settings.json UI storage",
-    "Added Before/After summary for Game Mode Boost & DNS Benchmark plus official NVIDIA Driver download shortcut",
+    "Added Windows-only Bloatware Remover inside App Remove (News, Cortana, Dev Home, Copilot, Clipchamp, etc.)",
+    "Added GitHub Sync button next to Check Updates & Update Now (pulls latest commits anytime)",
+    "Upgraded System Health Score to 7 clickable noise-free checks (removed RAM & Secure Boot; added DNS, Junk, GPU Temp & OS Health)",
+    "Disabled & greyed out Fix All at 100% and Update Now unless a newer version is available",
+    "Added theme-matched Live Memory Breakdown colors, Duplicates-only tab, and time-of-day welcome toast",
+    "Fixed Check Updates falling back cleanly to GitHub API when git ls-remote times out",
 ]
 
 LOCALAPPDATA = Path(os.environ.get("LOCALAPPDATA") or (HOME / "AppData" / "Local"))
@@ -1669,6 +1668,87 @@ def execute_app_remove_job(
     finish_job(job_id, "done" if rc == 0 else "error", {"removed": app_id, "leftovers_removed": removed, "exit_code": rc})
 
 
+# Safe, optional Windows built-in apps (never includes Store, Terminal, Photos, Calculator, Notepad, or Edge/WebView2)
+WIN_BLOAT_APPS: list[dict[str, str]] = [
+    {"id": "bingnews", "pkg": "Microsoft.BingNews", "name": "Microsoft News", "desc": "MSN news feed & Start headlines"},
+    {"id": "cortana", "pkg": "Microsoft.549981C3F5F10", "name": "Cortana", "desc": "Discontinued voice assistant"},
+    {"id": "devhome", "pkg": "Microsoft.Windows.DevHome", "name": "Dev Home", "desc": "Developer dashboard (deprecated)"},
+    {"id": "bingweather", "pkg": "Microsoft.BingWeather", "name": "Weather", "desc": "MSN Weather widget app"},
+    {"id": "feedback", "pkg": "Microsoft.WindowsFeedbackHub", "name": "Feedback Hub", "desc": "Windows telemetry & feedback app"},
+    {"id": "gethelp", "pkg": "Microsoft.GetHelp", "name": "Get Help", "desc": "Microsoft support troubleshooter"},
+    {"id": "tips", "pkg": "Microsoft.Getstarted", "name": "Microsoft Tips", "desc": "Beginner Windows tips app"},
+    {"id": "people", "pkg": "Microsoft.People", "name": "Microsoft People", "desc": "Legacy contacts app"},
+    {"id": "solitaire", "pkg": "Microsoft.MicrosoftSolitaireCollection", "name": "Solitaire Collection", "desc": "Pre-installed card games with ads"},
+    {"id": "paint3d", "pkg": "Microsoft.MSPaint", "name": "Paint 3D", "desc": "Deprecated 3D editor"},
+    {"id": "mixedreality", "pkg": "Microsoft.MixedReality.Portal", "name": "Mixed Reality Portal", "desc": "VR portal (not needed for gaming PCs)"},
+    {"id": "maps", "pkg": "Microsoft.WindowsMaps", "name": "Windows Maps", "desc": "Offline maps app"},
+    {"id": "clipchamp", "pkg": "Clipchamp.Clipchamp", "name": "Clipchamp", "desc": "Cloud-based video editor"},
+    {"id": "copilot", "pkg": "Microsoft.Copilot", "name": "Microsoft Copilot", "desc": "Windows AI assistant app"},
+    {"id": "bingsearch", "pkg": "Microsoft.BingSearch", "name": "Bing Search", "desc": "Bing web search provider"},
+    {"id": "todo", "pkg": "Microsoft.Todos", "name": "Microsoft To Do", "desc": "Task & checklist app"},
+    {"id": "stickynotes", "pkg": "Microsoft.MicrosoftStickyNotes", "name": "Sticky Notes", "desc": "Desktop sticky notes app"},
+    {"id": "quickassist", "pkg": "MicrosoftCorporationII.QuickAssist", "name": "Quick Assist", "desc": "Remote assistance tool"},
+    {"id": "teams", "pkg": "MicrosoftTeams", "name": "Teams (Personal)", "desc": "Pre-installed Windows 11 Chat app"},
+    {"id": "powerautomate", "pkg": "Microsoft.PowerAutomateDesktop", "name": "Power Automate", "desc": "Workflow automation app"},
+    {"id": "3dviewer", "pkg": "Microsoft.Microsoft3DViewer", "name": "3D Viewer", "desc": "Legacy 3D model viewer"},
+    {"id": "zunevideo", "pkg": "Microsoft.ZuneVideo", "name": "Movies & TV", "desc": "Legacy video store app"},
+    {"id": "zunemusic", "pkg": "Microsoft.ZuneMusic", "name": "Groove / Media Player", "desc": "Built-in music & media app"},
+    {"id": "officehub", "pkg": "Microsoft.MicrosoftOfficeHub", "name": "Microsoft 365 Hub", "desc": "Promotional Office launcher"},
+]
+_WIN_BLOAT_BY_ID = {item["id"]: item for item in WIN_BLOAT_APPS}
+
+
+def get_win_bloat_status() -> list[dict[str, Any]]:
+    rc, out, _ = run_ps("Get-AppxPackage | Select-Object -ExpandProperty Name", timeout=15)
+    installed_names = {line.strip().lower() for line in (out or "").splitlines() if line.strip()} if rc == 0 else set()
+    items: list[dict[str, Any]] = []
+    for entry in WIN_BLOAT_APPS:
+        pkg_low = entry["pkg"].lower()
+        found = pkg_low in installed_names
+        items.append({
+            "id": entry["id"],
+            "pkg": entry["pkg"],
+            "name": entry["name"],
+            "desc": entry["desc"],
+            "installed": found,
+        })
+    return items
+
+
+def execute_bloat_remove_job(job_id: str, app_ids: list[str]) -> None:
+    valid = [_WIN_BLOAT_BY_ID[i] for i in app_ids if i in _WIN_BLOAT_BY_ID]
+    if not valid:
+        append_job_log(job_id, "No valid Windows bloatware apps selected.")
+        finish_job(job_id, "error")
+        return
+    is_admin = _is_admin()
+    if not is_admin:
+        append_job_log(job_id, "Note: Running as Standard User — removing for current account. Run as Admin to also de-provision for new accounts.\n")
+    removed = 0
+    for entry in valid:
+        pkg = entry["pkg"]
+        name = entry["name"]
+        append_job_log(job_id, f"--- Removing {name} ({pkg}) ---")
+        ps_lines = [
+            f"$pkgs = Get-AppxPackage -Name '{pkg}' -ErrorAction SilentlyContinue",
+            "if ($pkgs) { $pkgs | Remove-AppxPackage -ErrorAction SilentlyContinue; Write-Output 'REMOVED_USER' } else { Write-Output 'NOT_FOUND' }",
+        ]
+        if is_admin:
+            ps_lines.append(
+                f"Get-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue | Where-Object DisplayName -eq '{pkg}' | Remove-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue | Out-Null"
+            )
+        rc, out, err = run_ps("; ".join(ps_lines), timeout=60)
+        if rc == 0 and "REMOVED_USER" in (out or ""):
+            removed += 1
+            append_job_log(job_id, f"Removed {name}.")
+        elif rc == 0 and "NOT_FOUND" in (out or ""):
+            append_job_log(job_id, f"{name} is already removed.")
+        else:
+            append_job_log(job_id, f"Could not remove {name}: {err or out or 'unknown error'}")
+    append_job_log(job_id, f"\nFinished! Removed {removed} of {len(valid)} selected app(s).")
+    finish_job(job_id, "done", {"removed": removed, "requested": len(valid)})
+
+
 def get_runtimes_status() -> list[dict[str, Any]]:
     sys32 = Path(os.environ.get("WINDIR", r"C:\Windows")) / "System32"
     # 1. Visual C++ AIO (2010-2022)
@@ -2277,9 +2357,9 @@ class AppSettings:
         # Prefer git ls-remote when inside a git clone (works for private repos & tags without Releases)
         if gh_match and (BASE_DIR / ".git").exists() and shutil.which("git"):
             git_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
-            rc_ls, out_ls, err_ls = run_cmd(
+            rc_ls, out_ls, _ = run_cmd(
                 ["git", "-C", str(BASE_DIR), "ls-remote", "origin", "HEAD", "refs/tags/*"],
-                timeout=15,
+                timeout=8,
                 env=git_env,
             )
             rc_loc, out_loc, _ = run_cmd(["git", "-C", str(BASE_DIR), "rev-parse", "HEAD"], timeout=4)
@@ -2313,9 +2393,6 @@ class AppSettings:
                     base["message"] = f"New update available on GitHub ({remote_sha[:7]}). Click Update Now."
                     return base
                 base["message"] = f"You are on the latest version ({APP_VERSION_LABEL})."
-                return base
-            if "Could not connect" in (err_ls or "") or rc_ls == 124:
-                base["message"] = "Could not reach GitHub right now — check your connection and try again."
                 return base
         try:
             data = None
@@ -3073,6 +3150,8 @@ class BonjohrWinHandler(BaseHTTPRequestHandler):
             self.send_json(check_updates())
         elif path == "/api/runtimes/status":
             self.send_json({"items": get_runtimes_status()})
+        elif path == "/api/win/bloat/status":
+            self.send_json({"items": get_win_bloat_status()})
         elif path == "/api/tweaks":
             h = get_health()
             self.send_json({"active_profile": get_active_power_profile(), "profiles": ALLOWED_POWER_PROFILES, "secure_boot": h["secure_boot"], "ublue_mok_enrolled": True, "swappiness": "N/A", "dirty_ratio": "N/A", "vfs_cache_pressure": "N/A", "thp": "Windows"})
@@ -3141,6 +3220,18 @@ class BonjohrWinHandler(BaseHTTPRequestHandler):
                 return
             job_id = create_job(titles[rt_id], f"install runtime: {rt_id}")
             threading.Thread(target=execute_runtime_install_job, args=(job_id, rt_id), daemon=True).start()
+            self.send_json({"job_id": job_id})
+        elif path == "/api/win/bloat/remove":
+            raw_ids = body.get("ids") or []
+            if not isinstance(raw_ids, list):
+                self.send_json({"error": "Invalid app list."}, status=400)
+                return
+            ids = [str(x).strip() for x in raw_ids if str(x).strip() in _WIN_BLOAT_BY_ID]
+            if not ids:
+                self.send_json({"error": "No valid Windows apps selected."}, status=400)
+                return
+            job_id = create_job(f"Remove {len(ids)} Windows App(s)", f"Remove-AppxPackage: {', '.join(ids)}")
+            threading.Thread(target=execute_bloat_remove_job, args=(job_id, ids), daemon=True).start()
             self.send_json({"job_id": job_id})
         elif path == "/api/updates/single":
             mgr = str(body.get("manager", "flatpak"))

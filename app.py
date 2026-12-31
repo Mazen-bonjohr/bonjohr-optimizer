@@ -33,15 +33,15 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = (BASE_DIR / "web").resolve()
 AUTH_TOKEN = secrets.token_urlsafe(24)
 
-APP_VERSION = "1.6.0"
-APP_VERSION_LABEL = "v1.6"
+APP_VERSION = "1.7.0"
+APP_VERSION_LABEL = "v1.7"
 APP_CHANGELOG = [
-    "Added System Health Score (0-100) + one-click Fix All & Before/After optimization summary card",
-    "Added Port Killer tab in Task Manager with system process protection",
-    "Added Hardware Specs card (CPU, RAM, GPU, Motherboard, Storage) with one-click Copy Specs",
-    "Added Network Ping Stability test (10-packet avg, min/max, jitter & packet loss %)",
-    "Added Cross-Platform Profile Export/Import (Windows <-> Bazzite) and persistent settings.json UI storage",
-    "Added Before/After summary for Game Mode Boost & DNS Benchmark plus official NVIDIA Driver download shortcut",
+    "Added Windows-only Bloatware Remover inside App Remove (News, Cortana, Dev Home, Copilot, Clipchamp, etc.)",
+    "Added GitHub Sync button next to Check Updates & Update Now (pulls latest commits anytime)",
+    "Upgraded System Health Score to 7 clickable noise-free checks (removed RAM & Secure Boot; added DNS, Junk, GPU Temp & OS Health)",
+    "Disabled & greyed out Fix All at 100% and Update Now unless a newer version is available",
+    "Added theme-matched Live Memory Breakdown colors, Duplicates-only tab, and time-of-day welcome toast",
+    "Fixed Check Updates falling back cleanly to GitHub API when git ls-remote times out",
 ]
 
 APP_CFG_PATH = HOME / ".config" / "bonjohr-optimizer" / "settings.json"
@@ -2342,9 +2342,9 @@ class AppSettings:
         # Prefer git ls-remote when inside a git clone (works for private repos & tags without Releases)
         if gh_match and (BASE_DIR / ".git").exists() and shutil.which("git"):
             git_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
-            rc_ls, out_ls, err_ls = run_cmd(
+            rc_ls, out_ls, _ = run_cmd(
                 ["git", "-C", str(BASE_DIR), "ls-remote", "origin", "HEAD", "refs/tags/*"],
-                timeout=15,
+                timeout=8,
                 env=git_env,
             )
             rc_loc, out_loc, _ = run_cmd(["git", "-C", str(BASE_DIR), "rev-parse", "HEAD"], timeout=4)
@@ -2378,9 +2378,6 @@ class AppSettings:
                     base["message"] = f"New update available on GitHub ({remote_sha[:7]}). Click Update Now."
                     return base
                 base["message"] = f"You are on the latest version ({APP_VERSION_LABEL})."
-                return base
-            if "Could not connect" in (err_ls or "") or rc_ls == 124:
-                base["message"] = "Could not reach GitHub right now — check your connection and try again."
                 return base
         try:
             data = None
@@ -2942,8 +2939,14 @@ def execute_self_update_job(job_id: str) -> None:
     append_job_log(job_id, "Pulling latest Bonjohr Optimizer updates from GitHub...")
     rc = run_cmd_streaming(job_id, ["git", "-C", str(BASE_DIR), "pull", "--ff-only"], timeout=60)
     if rc == 0:
+        with _jobs_lock:
+            logs_text = "\n".join(_jobs.get(job_id, {}).get("logs", []))
+        if "already up to date" in logs_text.lower():
+            append_job_log(job_id, "\nAlready up to date — no relaunch needed.")
+            finish_job(job_id, "done", {"restarting": False, "up_to_date": True})
+            return
         append_job_log(job_id, "\nUpdate complete! Relaunching Bonjohr Optimizer...")
-        finish_job(job_id, "done", {"restarting": True})
+        finish_job(job_id, "done", {"restarting": True, "up_to_date": False})
         def relaunch() -> None:
             time.sleep(1.5)
             _stop_tray_helper()

@@ -348,7 +348,10 @@ function switchView(view) {
     loadGameModeApps();
     loadDnsStatus();
   }
-  if (view === "apps" && installedApps.flatpak.length === 0 && installedApps.brew.length === 0) loadApps();
+  if (view === "apps") {
+    if (installedApps.flatpak.length === 0 && installedApps.brew.length === 0) loadApps();
+    if (window.__platformMeta?.platform === "windows") loadWinBloat();
+  }
   if (view === "updates" && window.__platformMeta?.platform === "windows") loadRuntimes();
   if (view === "taskmanager") loadTaskManager();
   if (view === "startup") loadStartupApps();
@@ -775,6 +778,98 @@ async function loadRuntimes() {
 }
 
 document.getElementById("btnRefreshRuntimes")?.addEventListener("click", loadRuntimes);
+
+// Windows-only Bloatware Remover inside App Remove
+let winBloatItems = [];
+const removingBloatIds = new Set();
+
+function renderWinBloat() {
+  const host = document.getElementById("winBloatList");
+  const chip = document.getElementById("winBloatChip");
+  if (!host) return;
+  const installedCount = winBloatItems.filter((x) => x.installed).length;
+  if (chip) chip.textContent = `${installedCount} installed · ${winBloatItems.length - installedCount} removed`;
+  if (!winBloatItems.length) {
+    host.innerHTML = `<div class="muted">No optional Windows apps found.</div>`;
+    return;
+  }
+  host.innerHTML = winBloatItems
+    .map((it) => {
+      const busy = removingBloatIds.has(it.id);
+      return `<label class="dr-item" style="align-items:center">
+        <input type="checkbox" data-bloat-id="${escapeHtml(it.id)}" ${it.installed && !busy ? "" : "disabled"} />
+        <div class="dr-item-body">
+          <div class="dr-path"><strong>${escapeHtml(it.name)}</strong> <span class="muted" style="font-size:11.5px;margin-left:6px">${escapeHtml(it.desc)}</span></div>
+        </div>
+        <span class="chip ${it.installed ? "" : "emerald-chip"}" style="margin-right:8px">${it.installed ? "Installed" : "Removed ✓"}</span>
+        <button type="button" class="${it.installed ? "btn-danger btn-xs" : "btn-primary btn-xs"}" data-bloat-remove="${escapeHtml(it.id)}" data-bloat-name="${escapeHtml(it.name)}" ${!it.installed || busy ? "disabled" : ""}>${busy ? "Removing…" : (it.installed ? "Remove" : "Removed")}</button>
+      </label>`;
+    })
+    .join("");
+  syncSelectAllBtn("btnSelectAllBloat", '#winBloatList input[data-bloat-id]:not(:disabled)');
+}
+
+async function loadWinBloat() {
+  const host = document.getElementById("winBloatList");
+  if (!host || window.__platformMeta?.platform !== "windows") return;
+  host.innerHTML = `<div class="muted">Scanning installed Windows built-in apps…</div>`;
+  try {
+    const data = await api("/api/win/bloat/status");
+    winBloatItems = data.items || [];
+    renderWinBloat();
+  } catch (err) {
+    host.innerHTML = `<div class="muted">Failed to scan Windows apps: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+async function removeWinBloat(ids, label) {
+  if (!ids.length) return;
+  ids.forEach((id) => removingBloatIds.add(id));
+  renderWinBloat();
+  try {
+    const res = await api("/api/win/bloat/remove", {
+      method: "POST",
+      body: JSON.stringify({ ids }),
+    });
+    pollJob(res.job_id, (job) => {
+      ids.forEach((id) => removingBloatIds.delete(id));
+      toast(job.status === "done" ? `Finished removing ${label}!` : `Failed removing ${label} — check Activity Log.`, job.status === "done" ? "ok" : "err");
+      loadWinBloat();
+    });
+  } catch (err) {
+    ids.forEach((id) => removingBloatIds.delete(id));
+    toast(err.message, "err");
+    renderWinBloat();
+  }
+}
+
+document.getElementById("btnRefreshBloat")?.addEventListener("click", loadWinBloat);
+document.getElementById("btnSelectAllBloat")?.addEventListener("click", () => {
+  const boxes = [...document.querySelectorAll("#winBloatList input[data-bloat-id]:not(:disabled)")];
+  if (!boxes.length) return;
+  const shouldCheck = !boxes.every((c) => c.checked);
+  boxes.forEach((c) => { c.checked = shouldCheck; });
+  syncSelectAllBtn("btnSelectAllBloat", "#winBloatList input[data-bloat-id]:not(:disabled)");
+});
+document.getElementById("winBloatList")?.addEventListener("change", (e) => {
+  if (e.target.matches("input[data-bloat-id]")) {
+    syncSelectAllBtn("btnSelectAllBloat", "#winBloatList input[data-bloat-id]:not(:disabled)");
+  }
+});
+document.getElementById("winBloatList")?.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-bloat-remove]");
+  if (!btn || btn.disabled) return;
+  e.preventDefault();
+  removeWinBloat([btn.dataset.bloatRemove], btn.dataset.bloatName || btn.dataset.bloatRemove);
+});
+document.getElementById("btnRemoveSelectedBloat")?.addEventListener("click", () => {
+  const ids = [...document.querySelectorAll("#winBloatList input[data-bloat-id]:checked")].map((c) => c.dataset.bloatId);
+  if (!ids.length) {
+    toast("Select at least one installed Windows app first.", "err");
+    return;
+  }
+  removeWinBloat(ids, `${ids.length} Windows app(s)`);
+});
 document.getElementById("runtimesGrid")?.addEventListener("click", async (e) => {
   const btn = e.target.closest("[data-rt-install]");
   if (!btn) return;
@@ -2160,6 +2255,10 @@ function applyPlatformMeta(meta) {
   const rtCard = document.getElementById("runtimesCard");
   if (rtCard) rtCard.classList.remove("hidden");
 
+  // Windows-only Bloatware Remover section inside App Remove
+  const bloatCard = document.getElementById("winBloatCard");
+  if (bloatCard) bloatCard.classList.remove("hidden");
+
   // Startup Apps (Add App now supported on both Windows and Linux!)
   setText("#view-startup .card-head .hint", meta.startup_sub);
 
@@ -2405,6 +2504,43 @@ document.getElementById("setCloseToTray").addEventListener("change", async (e) =
     toast(`Close to System Tray ${enabled ? "enabled" : "disabled"}.`, "ok");
   } catch (err) {
     e.target.checked = !enabled;
+    toast(err.message, "err");
+  }
+});
+
+document.getElementById("btnSyncGitHub")?.addEventListener("click", async () => {
+  const btn = document.getElementById("btnSyncGitHub");
+  const msg = document.getElementById("appUpdateMsg");
+  btn.disabled = true;
+  btn.textContent = "Syncing…";
+  if (msg) msg.textContent = "Syncing latest changes from GitHub (git pull --ff-only)…";
+  try {
+    const res = await api("/api/app/self-update", { method: "POST", body: "{}" });
+    pollJob(res.job_id, (job) => {
+      btn.disabled = false;
+      btn.textContent = "Sync";
+      const isWin = window.__platformMeta?.platform === "windows";
+      if (job.status === "done") {
+        const logText = Array.isArray(job.logs) ? job.logs.join("\n") : String(job.logs || "");
+        const upToDate = /already up to date/i.test(logText) || Boolean(job.result?.up_to_date);
+        if (upToDate) {
+          if (msg) msg.textContent = "Already up to date with GitHub.";
+          toast("Already up to date with GitHub.", "ok");
+        } else {
+          if (msg) msg.textContent = isWin
+            ? "Synced from GitHub! Close and reopen Bonjohr Optimizer.exe to reload."
+            : "Synced from GitHub! Relaunching…";
+          toast(isWin ? "Synced! Reopen Bonjohr Optimizer.exe to reload." : "Synced from GitHub! Relaunching…", "ok");
+        }
+      } else {
+        if (msg) msg.textContent = "Sync failed — check Activity Log.";
+        toast("Sync failed — check Activity Log.", "err");
+      }
+    });
+  } catch (err) {
+    btn.disabled = false;
+    btn.textContent = "Sync";
+    if (msg) msg.textContent = `Sync failed: ${err.message}`;
     toast(err.message, "err");
   }
 });

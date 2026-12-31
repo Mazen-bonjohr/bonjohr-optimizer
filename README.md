@@ -1,4 +1,4 @@
-# Bonjohr Optimizer (Bazzite & Windows Edition · v1.6)
+# Bonjohr Optimizer (Bazzite & Windows Edition · v1.7)
 
 A lightweight, **zero-dependency** (Python 3 stdlib + shared HTML/CSS/JS UI) desktop optimizer built for **both Bazzite (Linux) and Windows**, synced through the same GitHub repository.
 
@@ -66,23 +66,23 @@ winget install Git.Git
 
 ### Direct ZIP / Releases
 
-- **Latest source (v1.6):** [github.com/Mazen-bonjohr/bonjohr-optimizer](https://github.com/Mazen-bonjohr/bonjohr-optimizer) → **Code** → **Download ZIP**
-- **GitHub Releases:** [github.com/Mazen-bonjohr/bonjohr-optimizer/releases](https://github.com/Mazen-bonjohr/bonjohr-optimizer/releases) *(download source ZIP/tarball for `v1.6` or clone `main` for the latest updates)*
+- **Latest source (v1.7):** [github.com/Mazen-bonjohr/bonjohr-optimizer](https://github.com/Mazen-bonjohr/bonjohr-optimizer) → **Code** → **Download ZIP**
+- **GitHub Releases:** [github.com/Mazen-bonjohr/bonjohr-optimizer/releases](https://github.com/Mazen-bonjohr/bonjohr-optimizer/releases) *(download source ZIP/tarball for `v1.7` or clone `main` for the latest updates)*
 
 ## Features
 
-- **Overview**: **System Health Score** with one-click **Fix All**, live CPU / RAM (including Windows Standby/Cached & Pagefile) / NVIDIA GPU (`nvidia-smi`) meters with **sparkline graphs**, GPU driver version chip + **Check Driver** shortcut, disk space, Secure Boot status (no Admin required on Windows), uptime, top resource consumers, and a **Before/After** optimization summary card with **Copy Summary**.
+- **Overview**: **System Health Score v2** (7 clickable noise-free checks: Power Plan, DNS / Internet, Temp / Junk Cache, Disk Space, GPU Temp, OS Health, and Pending App Updates) with one-click **Fix All** (greyed out at 100%), live CPU / RAM (including Windows Standby/Cached & Pagefile) / NVIDIA GPU (`nvidia-smi`) meters with **sparkline graphs**, GPU driver version chip + **Check Driver** shortcut, disk space, uptime, top resource consumers, theme-matched Live Memory Breakdown colors, time-of-day welcome toast, and a **Before/After** optimization summary card with **Copy Summary**.
 - **Task Manager & Port Killer**: Fast real-time per-process monitor — native Win32 `Toolhelp32` / `psapi` on Windows (zero PowerShell polling) and `/proc` on Linux — with CPU %, RAM, GPU %, VRAM (`nvidia-smi pmon`), and a **Ports** tab showing active listening ports with port-safety guards.
 - **Boost & RAM / Game Mode**: One-click Game Mode Boost (switches to **Ultimate Performance** on Windows / **Gaming Performance** on Bazzite, trims RAM, flushes DNS, optional background app close), DNS switcher (`1.1.1.1`, `8.8.8.8`, **Quad9 `9.9.9.9`**, **OpenDNS `208.67.222.222`**, Auto) with **Benchmark Fastest** & **Ping Stability** test, and SSD TRIM / ReTrim.
 - **Storage & Tools**: Unified view with 3 tabs:
   - **Temp Cleanup** (Windows Temp combines `%TEMP%`, `C:\Windows\Temp`, and `C:\Windows\Prefetch`; safe Linux user caches on Bazzite)
   - **Duplicates** (SHA-256 duplicate finder with smart **Select All** preserving originals)
   - **Orphan Leftovers** (detects leftover app data from uninstalled apps, with **Select All**)
-- **App Remove (Revo Mode)**: Fixed-layout table with always-visible Remove button, deep leftover scanning across install directories (`InstallLocation`), `AppData` / `LocalAppData` / `ProgramData` / `Program Files` / `Documents` / `Saved Games`, shortcuts, and `HKCU` / `HKLM` / `WOW6432Node` registry keys on Windows (and Flatpak/Homebrew leftovers on Bazzite).
+- **App Remove (Revo Mode)**: Fixed-layout table with always-visible Remove button, deep leftover scanning across install directories (`InstallLocation`), `AppData` / `LocalAppData` / `ProgramData` / `Program Files` / `Documents` / `Saved Games`, shortcuts, and `HKCU` / `HKLM` / `WOW6432Node` registry keys on Windows (and Flatpak/Homebrew leftovers on Bazzite). Includes a Windows-only **Unnecessary Windows Apps** (Bloatware Remover) section for safely removing News, Cortana, Dev Home, Copilot, Clipchamp, Feedback Hub, Solitaire, and more.
 - **App Update**: Per-app update table (`winget upgrade --id` / `choco upgrade` on Windows; `flatpak update` / `brew upgrade` / `rpm-ostree upgrade` on Bazzite) with search, sidebar **update count badge**, persistent **Ignore / Restore** per app, live Activity Log streaming, and a Windows-only **Essential Runtimes** section (official Microsoft packages).
 - **Startup Apps**: Manage login apps in Windows Registry `Run` key & Startup folder (launches minimized to tray with `--minimized`, with **Add Startup** & startup impact info), or `~/.config/autostart` on Linux.
 - **Tweaks & Health**: Power plan switching (`powercfg` on Windows with automatic Ultimate Performance GUID resolution/creation; `tuned-adm` on Bazzite), Secure Boot, Defender, Game Mode, HAGS, shader cache size, **Hardware Specs** card with **Copy Specs**, **Export Snapshot**, **Restart as Admin** (Windows), and OS build info.
-- **Settings**: 8 themes (`Cyan / Emerald`, `Redline Racing`, `Neon Violet`, `Ice Stealth`, `Ramadan Gold`, `Midnight OLED`, `Matrix`, `Christmas & Snow`) + optional **Light Snowfall** toggle, **Glass Opacity** slider, **Window Buttons Style** (Default Windows or macOS Traffic Lights), gauge/line meters, **Profile Sync** (Export / Import `bonjohr-profile.json` between Windows & Bazzite), Start on Login, Auto RAM Trim, **Scheduled Auto-Clean** (Daily / Weekly), **Run in Background (System Tray)**, persistent UI settings (`settings.json`), Program Updates, and optional Discord Rich Presence.
+- **Settings**: 8 themes (`Cyan / Emerald`, `Redline Racing`, `Neon Violet`, `Ice Stealth`, `Ramadan Gold`, `Midnight OLED`, `Matrix`, `Christmas & Snow`) + optional **Light Snowfall** toggle, **Glass Opacity** slider, **Window Buttons Style** (Default Windows or macOS Traffic Lights), gauge/line meters, **Profile Sync** (Export / Import `bonjohr-profile.json` between Windows & Bazzite), Start on Login, Auto RAM Trim, **Scheduled Auto-Clean** (Daily / Weekly), **Run in Background (System Tray)**, persistent UI settings (`settings.json`), Program Updates (**Check Updates**, **Sync**, and **Update Now** greyed out unless an update is available), and optional Discord Rich Presence.
 
 ## Platform Adaptation
 
