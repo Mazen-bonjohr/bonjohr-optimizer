@@ -68,6 +68,7 @@ jobs:
             if (Test-Path $f) { Copy-Item $f -Destination $stage -Force }
           }
           Copy-Item "web" -Destination (Join-Path $stage "web") -Recurse -Force
+          if (Test-Path "tools") { Copy-Item "tools" -Destination (Join-Path $stage "tools") -Recurse -Force }
 
           # Create release zip
           $zipName = "Bonjohr-Optimizer-Windows-${{ steps.meta.outputs.tag }}.zip"

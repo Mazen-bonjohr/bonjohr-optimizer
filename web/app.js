@@ -2775,9 +2775,9 @@ async function loadDiskHealth() {
       grid.innerHTML = `<div class="muted">Could not query physical drives.</div>`;
       return;
     }
-    const anyMissing = drives.some((d) => d.temp_c === null && d.life_pct === null);
+    const anyMissing = drives.some((d) => d.life_pct === null);
     hint.textContent = anyMissing && !data.is_admin
-      ? `${drives.length} drive(s) · Run as Admin for temp & SSD life %`
+      ? `${drives.length} drive(s) · Run as Admin for exact Health % & TBW`
       : `${drives.length} drive(s) scanned`;
     grid.innerHTML = drives
       .map((d) => {
