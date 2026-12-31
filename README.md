@@ -67,7 +67,7 @@ winget install Git.Git
 ### Direct ZIP / Releases
 
 - **Latest source (v1.6):** [github.com/Mazen-bonjohr/bonjohr-optimizer](https://github.com/Mazen-bonjohr/bonjohr-optimizer) → **Code** → **Download ZIP**
-- **GitHub Releases:** [github.com/Mazen-bonjohr/bonjohr-optimizer/releases](https://github.com/Mazen-bonjohr/bonjohr-optimizer/releases) *(latest published release is currently `v1.3`; clone `main` or download the ZIP for `v1.6`)*
+- **GitHub Releases:** [github.com/Mazen-bonjohr/bonjohr-optimizer/releases](https://github.com/Mazen-bonjohr/bonjohr-optimizer/releases) *(download source ZIP/tarball for `v1.6` or clone `main` for the latest updates)*
 
 ## Features
 
