@@ -123,7 +123,7 @@ PLATFORM_META = {
     "upd_title_3": "Windows Update",
     "upd_btn_3": "Open Windows Update",
     "upd_sub": "Updates Winget and Chocolatey apps directly in-app (live logs go to Activity Log), or opens Windows Update.",
-    "apps_tab_1": "Winget Apps",
+    "apps_tab_1": "Apps",
     "apps_tab_2": "Chocolatey",
     "tweaks_sub": "Windows power plans (powercfg), Secure Boot & system health",
     "startup_sub": "Manage apps in Windows Registry Run key & Startup folder.",

@@ -589,6 +589,15 @@ async function loadApps() {
     installedApps = await api("/api/apps");
     document.getElementById("countFlatpak").textContent = installedApps.flatpak.length;
     document.getElementById("countBrew").textContent = installedApps.brew.length;
+    if (window.__platformMeta?.platform === "windows") {
+      const t2 = document.querySelector('[data-app-tab="brew"]');
+      if (t2) t2.classList.toggle("hidden", installedApps.brew.length === 0);
+      if (installedApps.brew.length === 0 && currentAppTab === "brew") {
+        currentAppTab = "flatpak";
+        document.querySelector('[data-app-tab="flatpak"]')?.classList.add("active");
+        t2?.classList.remove("active");
+      }
+    }
     renderApps();
   } catch (err) {
     body.innerHTML = `<tr><td colspan="4" class="muted">Error: ${escapeHtml(err.message)}</td></tr>`;
@@ -2356,7 +2365,10 @@ function applyPlatformMeta(meta) {
   const t1 = document.querySelector('[data-app-tab="flatpak"]');
   const t2 = document.querySelector('[data-app-tab="brew"]');
   if (t1 && meta.apps_tab_1) t1.innerHTML = `${escapeHtml(meta.apps_tab_1)} <span id="countFlatpak">${escapeHtml(c1)}</span>`;
-  if (t2 && meta.apps_tab_2) t2.innerHTML = `${escapeHtml(meta.apps_tab_2)} <span id="countBrew">${escapeHtml(c2)}</span>`;
+  if (t2 && meta.apps_tab_2) {
+    t2.innerHTML = `${escapeHtml(meta.apps_tab_2)} <span id="countBrew">${escapeHtml(c2)}</span>`;
+    t2.classList.toggle("hidden", Number(c2) === 0);
+  }
 
   // Windows-only Essential Runtimes section inside App Update
   const rtCard = document.getElementById("runtimesCard");
