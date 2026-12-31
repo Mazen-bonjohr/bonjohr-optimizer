@@ -43,7 +43,7 @@ WEB_DIR = (BASE_DIR / "web").resolve()
 AUTH_TOKEN = secrets.token_urlsafe(24)
 
 APP_VERSION = "1.8.5"
-APP_VERSION_LABEL = "v1.8.5"
+APP_VERSION_LABEL = "V1.8.5"
 DEFAULT_GITHUB_REPO = "Mazen-bonjohr/bonjohr-optimizer"
 APP_CHANGELOG = [
     "Check Updates now automatically downloads & stages new Windows updates immediately — shows a green ready message and enables Update Now once finished",
@@ -2614,8 +2614,8 @@ class AppSettings:
                 if tags:
                     tags.sort(key=_parse_version_tuple, reverse=True)
                     best = tags[0]
-                    best_label = best if best.startswith("v") else f"v{best}"
-                    base["latest_version"] = best.lstrip("v")
+                    best_label = f"V{best.lstrip('vV')}"
+                    base["latest_version"] = best.lstrip("vV")
                     base["latest_label"] = best_label
                     if _parse_version_tuple(best) > _parse_version_tuple(APP_VERSION):
                         base["update_available"] = True
@@ -2643,9 +2643,9 @@ class AppSettings:
                 else:
                     raise http_exc
             latest = str(data.get("version") or data.get("tag_name") or "").strip()
-            latest_label = latest if latest.startswith("v") else f"v{latest}"
+            latest_label = f"V{latest.lstrip('vV')}"
             avail = _parse_version_tuple(latest) > _parse_version_tuple(APP_VERSION)
-            base["latest_version"] = latest.lstrip("v")
+            base["latest_version"] = latest.lstrip("vV")
             base["latest_label"] = latest_label
             base["update_available"] = avail
             base["message"] = f"Update available: {latest_label} — installed: {APP_VERSION_LABEL}" if avail else f"You are on the latest version — {APP_VERSION_LABEL}."
@@ -3337,7 +3337,7 @@ def _download_and_extract_zip_update(job_id: str) -> tuple[Path, Path, str] | No
             return None
 
     latest_raw = str(data.get("version") or data.get("tag_name") or "").strip()
-    latest_label = latest_raw if latest_raw.startswith("v") else (f"v{latest_raw}" if latest_raw else "latest")
+    latest_label = f"V{latest_raw.lstrip('vV')}" if latest_raw else "latest"
     if latest_raw and _parse_version_tuple(latest_raw) <= _parse_version_tuple(APP_VERSION):
         append_job_log(job_id, f"Already up to date — {APP_VERSION_LABEL}, no update needed.")
         finish_job(job_id, "done", {"restarting": False, "up_to_date": True})
@@ -3765,7 +3765,7 @@ def window_control(action: str, mode: str = "move") -> tuple[bool, str]:
 
 
 class BonjohrWinHandler(BaseHTTPRequestHandler):
-    server_version = f"BonjohrOptimizer-Win/{APP_VERSION_LABEL.lstrip('v')}"
+    server_version = f"BonjohrOptimizer-Win/{APP_VERSION_LABEL.lstrip('vV')}"
 
     def log_message(self, fmt: str, *args: Any) -> None:
         return

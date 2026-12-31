@@ -2313,7 +2313,7 @@ function applyPlatformMeta(meta) {
   VIEW_META.startup[1] = meta.startup_sub || VIEW_META.startup[1];
   const sub = document.querySelector(".brand-sub");
   if (sub) {
-    const ver = document.getElementById("brandVersion")?.textContent || "v1.3";
+    const ver = document.getElementById("brandVersion")?.textContent || "V1.8.5";
     sub.innerHTML = `${escapeHtml(meta.brand_sub || "Windows Optimizer")} · <span id="brandVersion">${escapeHtml(ver)}</span>`;
   }
   const autostartStrong = document.querySelector("#setAutostart")?.closest(".setting-row")?.querySelector("strong");
@@ -2469,7 +2469,7 @@ async function loadAppSettings() {
         }
       }
     }
-    const verLabel = s.app_version_label || "v1.2";
+    const verLabel = s.app_version_label || "V1.8.5";
     document.getElementById("brandVersion").textContent = verLabel;
     document.getElementById("appVersionBadge").textContent = verLabel;
     document.getElementById("appUpdateHeadline").textContent = `Bonjohr Optimizer ${verLabel}`;

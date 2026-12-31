@@ -34,7 +34,7 @@ WEB_DIR = (BASE_DIR / "web").resolve()
 AUTH_TOKEN = secrets.token_urlsafe(24)
 
 APP_VERSION = "1.8.5"
-APP_VERSION_LABEL = "v1.8.5"
+APP_VERSION_LABEL = "V1.8.5"
 DEFAULT_GITHUB_REPO = "Mazen-bonjohr/bonjohr-optimizer"
 APP_CHANGELOG = [
     "Check Updates now automatically downloads & stages new Windows updates immediately — shows a green ready message and enables Update Now once finished",
@@ -2371,8 +2371,8 @@ class AppSettings:
                 if tags:
                     tags.sort(key=_parse_version_tuple, reverse=True)
                     best = tags[0]
-                    best_label = best if best.startswith("v") else f"v{best}"
-                    base["latest_version"] = best.lstrip("v")
+                    best_label = f"V{best.lstrip('vV')}"
+                    base["latest_version"] = best.lstrip("vV")
                     base["latest_label"] = best_label
                     if _parse_version_tuple(best) > _parse_version_tuple(APP_VERSION):
                         base["update_available"] = True
@@ -2405,9 +2405,9 @@ class AppSettings:
             if not latest:
                 base["message"] = "Update manifest did not contain a version field."
                 return base
-            latest_label = latest if latest.startswith("v") else f"v{latest}"
+            latest_label = f"V{latest.lstrip('vV')}"
             avail = _parse_version_tuple(latest) > _parse_version_tuple(APP_VERSION)
-            base["latest_version"] = latest.lstrip("v")
+            base["latest_version"] = latest.lstrip("vV")
             base["latest_label"] = latest_label
             base["update_available"] = avail
             base["notes"] = str(data.get("notes") or data.get("body") or "").strip()[:1000]
@@ -3209,7 +3209,7 @@ def execute_power_profile_job(job_id: str, profile: str) -> None:
 
 
 class BonjohrHandler(BaseHTTPRequestHandler):
-    server_version = f"BonjohrOptimizer/{APP_VERSION_LABEL.lstrip('v')}"
+    server_version = f"BonjohrOptimizer/{APP_VERSION_LABEL.lstrip('vV')}"
 
     def log_message(self, fmt: str, *args: Any) -> None:
         return  # keep stdout clean
