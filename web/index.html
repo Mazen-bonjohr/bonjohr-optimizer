@@ -631,8 +631,22 @@
           <div class="profile-grid" id="profileGrid"></div>
         </div>
 
+        <!-- Windows-only Safe Reversible Tweaks (from WinUtil) -->
+        <div class="card hidden" id="winutilCard">
+          <div class="card-head">
+            <div>
+              <h2>Windows Privacy &amp; Gaming Tweaks</h2>
+              <p class="hint no-margin">Safe, reversible toggles inspired by WinUtil. Every switch can be turned back off anytime.</p>
+            </div>
+            <button class="btn-secondary" id="btnRefreshWinutil">Refresh</button>
+          </div>
+          <div class="settings-rows" id="winutilList">
+            <div class="muted">Loading tweaks…</div>
+          </div>
+        </div>
+
         <div class="grid-2">
-          <div class="card">
+          <div class="card" id="hlHealthCard">
             <div class="card-head">
               <h2>Secure Boot &amp; Kernel Tuning</h2>
               <div class="btn-row">
@@ -653,7 +667,7 @@
             </p>
           </div>
 
-          <div class="card">
+          <div class="card" id="hlFailedCard">
             <div class="card-head">
               <h2>Failed Services</h2>
               <div class="btn-row">
@@ -663,28 +677,6 @@
             </div>
             <pre class="mini-pre" id="hlFailed">Loading…</pre>
           </div>
-        </div>
-
-        <!-- Windows-only Safe Reversible Tweaks (from WinUtil) -->
-        <div class="card hidden" id="winutilCard">
-          <div class="card-head">
-            <div>
-              <h2>Windows Privacy &amp; Gaming Tweaks</h2>
-              <p class="hint no-margin">Safe, reversible toggles inspired by WinUtil. Every switch can be turned back off anytime.</p>
-            </div>
-            <button class="btn-secondary" id="btnRefreshWinutil">Refresh</button>
-          </div>
-          <div class="settings-rows" id="winutilList">
-            <div class="muted">Loading tweaks…</div>
-          </div>
-        </div>
-
-        <div class="card" id="hlOstreeCard">
-          <div class="card-head">
-            <h2>Bazzite Deployments</h2>
-            <span class="chip">rpm-ostree status</span>
-          </div>
-          <pre class="mini-pre" id="hlOstree">Loading…</pre>
         </div>
 
         <div class="card">
@@ -700,6 +692,14 @@
             <div class="kv"><span>Storage</span><strong id="specStorage">—</strong></div>
             <div class="kv"><span>Operating System</span><strong id="specOs">—</strong></div>
           </div>
+        </div>
+
+        <div class="card" id="hlOstreeCard">
+          <div class="card-head">
+            <h2>Bazzite Deployments</h2>
+            <span class="chip">rpm-ostree status</span>
+          </div>
+          <pre class="mini-pre" id="hlOstree">Loading…</pre>
         </div>
       </section>
 

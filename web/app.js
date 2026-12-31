@@ -2323,12 +2323,12 @@ function applyPlatformMeta(meta) {
   setText("#view-startup .card-head .hint", meta.startup_sub);
 
   // Tweaks & Health
-  const twCards = document.querySelectorAll("#view-tweaks > .card, #view-tweaks > .grid-2 > .card");
   setText("#view-tweaks > .card:first-child h2", meta.tweaks_plan_title);
   setText("#view-tweaks > .card:first-child .hint", meta.tweaks_plan_desc);
-  if (twCards[1]) {
-    const h2 = twCards[1].querySelector("h2");
-    const hint = twCards[1].querySelector(".hint");
+  const hlCard = document.getElementById("hlHealthCard");
+  if (hlCard) {
+    const h2 = hlCard.querySelector("h2");
+    const hint = hlCard.querySelector(".hint");
     if (h2 && meta.health_title) h2.textContent = meta.health_title;
     if (hint && meta.health_hint) hint.textContent = meta.health_hint;
   }
@@ -2341,9 +2341,10 @@ function applyPlatformMeta(meta) {
   setKvLabel("hlDirty", "Game Mode");
   setKvLabel("hlVfs", "GPU Scheduling (HAGS)");
   setKvLabel("hlShader", "Shader Cache (Steam + DX)");
-  if (twCards[2]) {
-    const h2 = twCards[2].querySelector("h2");
-    const chip = twCards[2].querySelector(".chip");
+  const failedCard = document.getElementById("hlFailedCard");
+  if (failedCard) {
+    const h2 = failedCard.querySelector("h2");
+    const chip = failedCard.querySelector(".chip");
     if (h2 && meta.health_card2_title) h2.textContent = meta.health_card2_title;
     if (chip && meta.health_card2_chip) chip.textContent = meta.health_card2_chip;
   }
