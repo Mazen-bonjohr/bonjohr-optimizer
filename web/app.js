@@ -6,8 +6,8 @@ const VIEW_META = {
   taskmanager: ["Task Manager", "See which apps are using CPU, RAM, GPU & VRAM right now"],
   boost: ["Boost & RAM", "Real Linux memory management, DNS cache & SSD TRIM"],
   storage: ["Storage & Tools", "Temp cleanup, Downloads, duplicates & orphaned app leftovers"],
-  apps: ["App Remove", "Deep-uninstall apps and remove leftover files & registry keys"],
-  updates: ["App Update", "Update individual apps one by one"],
+  apps: ["App", "Uninstall apps, remove bloatware, update packages & install runtimes"],
+  updates: ["App", "Uninstall apps, remove bloatware, update packages & install runtimes"],
   startup: ["Startup Apps", "Control which apps launch automatically when you log in"],
   tweaks: ["Tweaks & Health", "Bazzite power profiles, Secure Boot & system diagnostics"],
   settings: ["Settings", "Customize meters, updates, autostart, auto RAM trim & layout"],
@@ -334,7 +334,27 @@ function pollJob(jobId, onDone) {
   tick();
 }
 
+function switchAppSection(section) {
+  const sec = section === "update" ? "update" : "remove";
+  document.querySelectorAll("#appSectionTabs [data-app-section]").forEach((b) =>
+    b.classList.toggle("active", b.dataset.appSection === sec)
+  );
+  document.getElementById("appSec-remove")?.classList.toggle("active", sec === "remove");
+  document.getElementById("appSec-update")?.classList.toggle("active", sec === "update");
+  if (sec === "remove") {
+    if (installedApps.flatpak.length === 0 && installedApps.brew.length === 0) loadApps();
+    if (window.__platformMeta?.platform === "windows") loadWinBloat();
+  } else if (sec === "update" && window.__platformMeta?.platform === "windows") {
+    loadRuntimes();
+  }
+}
+
 function switchView(view) {
+  if (view === "updates") {
+    switchView("apps");
+    switchAppSection("update");
+    return;
+  }
   currentView = view;
   document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
   document.querySelectorAll(".view").forEach((s) => s.classList.toggle("active", s.id === `view-${view}`));
@@ -356,10 +376,9 @@ function switchView(view) {
     loadDnsStatus();
   }
   if (view === "apps") {
-    if (installedApps.flatpak.length === 0 && installedApps.brew.length === 0) loadApps();
-    if (window.__platformMeta?.platform === "windows") loadWinBloat();
+    const activeSec = document.querySelector("#appSectionTabs .tab.active")?.dataset.appSection || "remove";
+    switchAppSection(activeSec);
   }
-  if (view === "updates" && window.__platformMeta?.platform === "windows") loadRuntimes();
   if (view === "taskmanager") loadTaskManager();
   if (view === "startup") loadStartupApps();
   if (view === "tweaks") {
@@ -928,6 +947,15 @@ function syncNavUpdateBadge(count) {
       b.classList.remove("hidden");
     } else {
       b.classList.add("hidden");
+    }
+  }
+  const t = document.getElementById("tabUpdateCount");
+  if (t) {
+    if (count > 0) {
+      t.textContent = String(count);
+      t.classList.remove("hidden");
+    } else {
+      t.classList.add("hidden");
     }
   }
   if (lastStats) renderHealthScore(lastStats);
@@ -1601,10 +1629,16 @@ document.getElementById("btnRefreshHealth").addEventListener("click", () => {
   loadHardwareSpecs();
 });
 
-document.querySelectorAll(".tab").forEach((tab) =>
+document.getElementById("appSectionTabs")?.addEventListener("click", (e) => {
+  const tab = e.target.closest("[data-app-section]");
+  if (!tab) return;
+  switchAppSection(tab.dataset.appSection);
+});
+
+document.querySelectorAll("#view-apps [data-app-tab]").forEach((tab) =>
   tab.addEventListener("click", () => {
     currentAppTab = tab.dataset.appTab;
-    document.querySelectorAll("#view-apps .tab").forEach((t) => t.classList.toggle("active", t === tab));
+    document.querySelectorAll("#view-apps [data-app-tab]").forEach((t) => t.classList.toggle("active", t === tab));
     renderApps();
   })
 );
@@ -2262,7 +2296,7 @@ function applyPlatformMeta(meta) {
   };
   VIEW_META.overview[1] = meta.overview_sub || VIEW_META.overview[1];
   VIEW_META.boost[1] = meta.boost_sub || VIEW_META.boost[1];
-  VIEW_META.apps[1] = meta.apps_sub || VIEW_META.apps[1];
+  VIEW_META.apps[1] = "Uninstall apps, remove bloatware, update packages & install runtimes";
   VIEW_META.tweaks[1] = meta.tweaks_sub || VIEW_META.tweaks[1];
   VIEW_META.startup[1] = meta.startup_sub || VIEW_META.startup[1];
   const sub = document.querySelector(".brand-sub");

@@ -65,12 +65,7 @@
         <button class="nav-item" data-view="apps">
           <span class="nav-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8l-9-5-9 5 9 5 9-5z"/><path d="M3 8v8l9 5 9-5V8"/><path d="M12 13v8"/></svg>
-          </span> App Remove
-        </button>
-        <button class="nav-item" data-view="updates">
-          <span class="nav-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
-          </span> App Update <span class="nav-badge hidden" id="navUpdateBadge">0</span>
+          </span> App <span class="nav-badge hidden" id="navUpdateBadge">0</span>
         </button>
         <button class="nav-item" data-view="startup">
           <span class="nav-icon" aria-hidden="true">
@@ -512,100 +507,106 @@
         </div>
       </section>
 
-      <!-- APP REMOVE -->
+      <!-- APP (merged App Remove + App Update) -->
       <section class="view" id="view-apps">
-        <div class="card">
-          <div class="card-head">
-            <div class="tab-group">
-              <button class="tab active" data-app-tab="flatpak">Flatpak Apps <span id="countFlatpak">0</span></button>
-              <button class="tab" data-app-tab="brew">Homebrew Formulae <span id="countBrew">0</span></button>
+        <div class="tab-group" id="appSectionTabs" style="margin-bottom:14px;display:inline-flex">
+          <button class="tab active" data-app-section="remove">App Remove</button>
+          <button class="tab" data-app-section="update">App Update <span id="tabUpdateCount" class="hidden"></span></button>
+        </div>
+
+        <div class="st-panel active" id="appSec-remove">
+          <div class="card">
+            <div class="card-head">
+              <div class="tab-group">
+                <button class="tab active" data-app-tab="flatpak">Flatpak Apps <span id="countFlatpak">0</span></button>
+                <button class="tab" data-app-tab="brew">Homebrew Formulae <span id="countBrew">0</span></button>
+              </div>
+              <div class="btn-row">
+                <input type="search" class="search-input" id="appSearch" placeholder="Search apps or package IDs…" />
+                <button class="btn-secondary" id="btnRefreshApps">Refresh</button>
+              </div>
             </div>
-            <div class="btn-row">
-              <input type="search" class="search-input" id="appSearch" placeholder="Search apps or package IDs…" />
-              <button class="btn-secondary" id="btnRefreshApps">Refresh</button>
+            <div class="table-wrap">
+              <table class="apps-table">
+                <thead>
+                  <tr>
+                    <th style="width:33%">Name</th>
+                    <th style="width:38%">Identifier</th>
+                    <th style="width:16%">Version</th>
+                    <th style="width:13%;text-align:right">Action</th>
+                  </tr>
+                </thead>
+                <tbody id="appsBody">
+                  <tr><td colspan="4" class="muted">Loading installed packages…</td></tr>
+                </tbody>
+              </table>
             </div>
           </div>
-          <div class="table-wrap">
-            <table class="apps-table">
-              <thead>
-                <tr>
-                  <th style="width:33%">Name</th>
-                  <th style="width:38%">Identifier</th>
-                  <th style="width:16%">Version</th>
-                  <th style="width:13%;text-align:right">Action</th>
-                </tr>
-              </thead>
-              <tbody id="appsBody">
-                <tr><td colspan="4" class="muted">Loading installed packages…</td></tr>
-              </tbody>
-            </table>
+
+          <!-- Windows-only Bloatware Remover -->
+          <div class="card hidden" id="winBloatCard">
+            <div class="card-head">
+              <div>
+                <h2>Unnecessary Windows Apps</h2>
+                <p class="hint no-margin">Safely remove built-in bloatware like News, Cortana, Dev Home, Copilot, Clipchamp &amp; more. Critical Windows apps (Store, Terminal, Photos, Edge, Calculator) are never touched.</p>
+              </div>
+              <div class="btn-row">
+                <span class="chip" id="winBloatChip">Not scanned yet</span>
+                <button class="btn-secondary" id="btnSelectAllBloat">Select All</button>
+                <button class="btn-secondary" id="btnRefreshBloat">Refresh</button>
+                <button class="btn-danger" id="btnRemoveSelectedBloat" style="padding:8px 13px">Remove Selected</button>
+              </div>
+            </div>
+            <div class="picker-list st-list" id="winBloatList">
+              <div class="muted">Click Refresh to scan installed Windows built-in apps…</div>
+            </div>
           </div>
         </div>
 
-        <!-- Windows-only Bloatware Remover -->
-        <div class="card hidden" id="winBloatCard">
-          <div class="card-head">
-            <div>
-              <h2>Unnecessary Windows Apps</h2>
-              <p class="hint no-margin">Safely remove built-in bloatware like News, Cortana, Dev Home, Copilot, Clipchamp &amp; more. Critical Windows apps (Store, Terminal, Photos, Edge, Calculator) are never touched.</p>
+        <div class="st-panel" id="appSec-update">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>App Updates</h2>
+                <p class="hint no-margin">Choose individual apps to update (live logs go to Activity Log).</p>
+              </div>
+              <div class="btn-row">
+                <span class="chip" id="updTotalChip">Not checked yet</span>
+                <button class="btn-ghost-sm hidden" id="btnToggleIgnoredUpdates">Ignored (0)</button>
+                <input type="search" class="search-input" id="updSearch" placeholder="Search updates…" />
+                <button class="btn-secondary" id="btnCheckUpdates">Check Updates</button>
+              </div>
             </div>
-            <div class="btn-row">
-              <span class="chip" id="winBloatChip">Not scanned yet</span>
-              <button class="btn-secondary" id="btnSelectAllBloat">Select All</button>
-              <button class="btn-secondary" id="btnRefreshBloat">Refresh</button>
-              <button class="btn-danger" id="btnRemoveSelectedBloat" style="padding:8px 13px">Remove Selected</button>
+            <div class="table-wrap">
+              <table class="apps-table">
+                <thead>
+                  <tr>
+                    <th style="width:26%">App</th>
+                    <th style="width:23%">Identifier</th>
+                    <th style="width:15%">Current</th>
+                    <th style="width:15%">Available</th>
+                    <th style="width:21%;text-align:right">Action</th>
+                  </tr>
+                </thead>
+                <tbody id="updTableBody">
+                  <tr><td colspan="5" class="muted">Click "Check Updates" to scan available app updates.</td></tr>
+                </tbody>
+              </table>
             </div>
           </div>
-          <div class="picker-list st-list" id="winBloatList">
-            <div class="muted">Click Refresh to scan installed Windows built-in apps…</div>
-          </div>
-        </div>
-      </section>
 
-      <!-- APP UPDATE -->
-      <section class="view" id="view-updates">
-        <div class="card">
-          <div class="card-head">
-            <div>
-              <h2>App Updates</h2>
-              <p class="hint no-margin">Choose individual apps to update (live logs go to Activity Log).</p>
+          <!-- Windows-only Essential Runtimes -->
+          <div class="card hidden" id="runtimesCard">
+            <div class="card-head">
+              <div>
+                <h2>Essential Runtimes</h2>
+                <p class="hint no-margin">One-click installers for common Windows gaming &amp; app libraries (via official Microsoft packages).</p>
+              </div>
+              <button class="btn-secondary" id="btnRefreshRuntimes">Refresh</button>
             </div>
-            <div class="btn-row">
-              <span class="chip" id="updTotalChip">Not checked yet</span>
-              <button class="btn-ghost-sm hidden" id="btnToggleIgnoredUpdates">Ignored (0)</button>
-              <input type="search" class="search-input" id="updSearch" placeholder="Search updates…" />
-              <button class="btn-secondary" id="btnCheckUpdates">Check Updates</button>
+            <div class="grid-4" id="runtimesGrid">
+              <div class="muted">Loading runtimes…</div>
             </div>
-          </div>
-          <div class="table-wrap">
-            <table class="apps-table">
-              <thead>
-                <tr>
-                  <th style="width:26%">App</th>
-                  <th style="width:23%">Identifier</th>
-                  <th style="width:15%">Current</th>
-                  <th style="width:15%">Available</th>
-                  <th style="width:21%;text-align:right">Action</th>
-                </tr>
-              </thead>
-              <tbody id="updTableBody">
-                <tr><td colspan="5" class="muted">Click "Check Updates" to scan available app updates.</td></tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        <!-- Windows-only Essential Runtimes -->
-        <div class="card hidden" id="runtimesCard">
-          <div class="card-head">
-            <div>
-              <h2>Essential Runtimes</h2>
-              <p class="hint no-margin">One-click installers for common Windows gaming &amp; app libraries (via official Microsoft packages).</p>
-            </div>
-            <button class="btn-secondary" id="btnRefreshRuntimes">Refresh</button>
-          </div>
-          <div class="grid-4" id="runtimesGrid">
-            <div class="muted">Loading runtimes…</div>
           </div>
         </div>
       </section>
