@@ -92,7 +92,12 @@ function updateCarGauge(idPrefix, pct, labelText) {
   if (arc) {
     const len = parseFloat(arc.dataset.len || "276");
     arc.style.strokeDashoffset = (len * (1 - clamped / 100)).toFixed(1);
-    arc.style.stroke = clamped >= 85 ? "#fb7185" : arc.dataset.baseColor || arc.getAttribute("stroke");
+    const col = arc.dataset.baseColor || arc.getAttribute("stroke");
+    if (col) {
+      arc.style.stroke = col;
+      const ring = needle ? needle.querySelector("circle") : null;
+      if (ring) ring.setAttribute("stroke", col);
+    }
   }
   if (needle) {
     const deg = -120 + (240 * clamped) / 100;
