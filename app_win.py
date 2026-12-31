@@ -2933,6 +2933,17 @@ def _run_ping_series(host: str, count: int = 10) -> dict[str, Any]:
     }
 
 
+def _find_smartctl() -> str | None:
+    p = shutil.which("smartctl")
+    if p:
+        return p
+    for base in (os.environ.get("ProgramFiles", r"C:\Program Files"), os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")):
+        cand = Path(base) / "smartmontools" / "bin" / "smartctl.exe"
+        if cand.is_file():
+            return str(cand)
+    return None
+
+
 def _get_storage_health_uncached() -> dict[str, Any]:
     is_admin = False
     if os.name == "nt":
@@ -2953,7 +2964,8 @@ def _get_storage_health_uncached() -> dict[str, Any]:
         "} } | ConvertTo-Json -Compress"
     )
     rc, out, _ = run_ps(script, timeout=12)
-    has_smartctl = bool(shutil.which("smartctl"))
+    smartctl_exe = _find_smartctl()
+    has_smartctl = bool(smartctl_exe)
     drives: list[dict[str, Any]] = []
     if rc == 0 and out:
         try:
@@ -2968,10 +2980,10 @@ def _get_storage_health_uncached() -> dict[str, Any]:
                 temp_c = int(d["temp_c"]) if isinstance(d.get("temp_c"), (int, float)) else None
                 power_hours = int(d["power_hours"]) if isinstance(d.get("power_hours"), (int, float)) else None
                 read_err = int(d["read_err"]) if isinstance(d.get("read_err"), (int, float)) else None
-                # Prefer true SMART data from smartctl when available
+                # Prefer true SMART data from smartctl (CrystalDiskInfo / Sentinel style)
                 dev_id = str(d.get("dev") or "")
-                if has_smartctl and is_admin and dev_id.isdigit():
-                    rc_s, s_out, _ = run_cmd(["smartctl", "-j", "-H", "-A", f"/dev/pd{dev_id}"], timeout=6)
+                if smartctl_exe and is_admin and dev_id.isdigit():
+                    rc_s, s_out, _ = run_cmd([smartctl_exe, "-j", "-H", "-A", f"/dev/pd{dev_id}"], timeout=8)
                     if s_out:
                         try:
                             sd = json.loads(s_out)
@@ -2984,18 +2996,39 @@ def _get_storage_health_uncached() -> dict[str, Any]:
                                 life_pct = max(0, min(100, 100 - int(nvme_log["percentage_used"])))
                                 source = "smartctl"
                             else:
-                                for attr in (sd.get("ata_smart_attributes", {}).get("table") or []):
-                                    if attr.get("id") in (202, 231, 177) and isinstance(attr.get("value"), int):
-                                        life_pct = max(0, min(100, int(attr["value"])))
-                                        source = "smartctl"
-                                        break
+                                table = sd.get("ata_smart_attributes", {}).get("table") or []
+                                # SATA SSD remaining life attributes
+                                if media.upper() != "HDD":
+                                    for attr in table:
+                                        if attr.get("id") in (202, 231, 177, 233) and isinstance(attr.get("value"), int):
+                                            val = int(attr["value"])
+                                            if attr.get("id") == 202 and isinstance(attr.get("raw", {}).get("value"), int):
+                                                rv = int(attr["raw"]["value"])
+                                                if 0 <= rv <= 100:
+                                                    life_pct = max(0, min(100, 100 - rv))
+                                                else:
+                                                    life_pct = max(0, min(100, val))
+                                            else:
+                                                life_pct = max(0, min(100, val))
+                                            source = "smartctl"
+                                            break
+                                # HDD health estimate based on bad/pending/uncorrectable sectors
+                                if life_pct is None and table:
+                                    bad = 0
+                                    for attr in table:
+                                        if attr.get("id") in (5, 197, 198):
+                                            rv = int((attr.get("raw") or {}).get("value") or 0)
+                                            bad += max(0, rv)
+                                    life_pct = max(0, 100 - min(100, bad * 5))
+                                    source = "smartctl"
+                                    if read_err is None:
+                                        read_err = bad
                         except Exception:
                             pass
-                # Fallback to Windows Wear only for SSD/NVMe (never HDD) and treat Wear=0 as "Unreported" unless smartctl confirmed
-                if life_pct is None and media.upper() != "HDD" and isinstance(wear, (int, float)):
-                    if int(wear) > 0:
-                        life_pct = max(0, min(100, 100 - int(wear)))
-                        source = "windows"
+                # Fallback to Windows Wear only for SSD/NVMe when > 0
+                if life_pct is None and media.upper() != "HDD" and isinstance(wear, (int, float)) and int(wear) > 0:
+                    life_pct = max(0, min(100, 100 - int(wear)))
+                    source = "windows"
                 drives.append({
                     "name": str(d.get("name") or "Drive"),
                     "bus": str(d.get("bus") or ""),
