@@ -2449,6 +2449,8 @@ class AppSettings:
             "last_auto_clean_ts": 0.0,
             "close_to_tray": True,
             "update_url": "",
+            "telemetry_consent": None,
+            "monitor_url": "",
             "ui_settings": {},
             "ignored_updates": [],
         }
@@ -2464,6 +2466,9 @@ class AppSettings:
                     defaults["last_auto_clean_ts"] = float(raw.get("last_auto_clean_ts", 0.0))
                     defaults["close_to_tray"] = bool(raw.get("close_to_tray", True))
                     defaults["update_url"] = str(raw.get("update_url", "")).strip()[:300]
+                    if "telemetry_consent" in raw and raw.get("telemetry_consent") in (True, False, None):
+                        defaults["telemetry_consent"] = raw.get("telemetry_consent")
+                    defaults["monitor_url"] = str(raw.get("monitor_url", "")).strip()[:300]
                     if isinstance(raw.get("ui_settings"), dict):
                         defaults["ui_settings"] = raw["ui_settings"]
                     if isinstance(raw.get("ignored_updates"), list):
@@ -2516,6 +2521,13 @@ class AppSettings:
                     pass
             if "update_url" in body:
                 self._config["update_url"] = _normalize_update_url(body["update_url"])
+            if "telemetry_consent" in body and body["telemetry_consent"] in (True, False, None):
+                self._config["telemetry_consent"] = body["telemetry_consent"]
+            if "monitor_url" in body:
+                murl = str(body["monitor_url"] or "").strip()[:300]
+                if murl and not (murl.startswith("http://") or murl.startswith("https://")):
+                    raise ValueError("Enter a valid http:// or https:// URL for Monitor / Webhook.")
+                self._config["monitor_url"] = murl
             if "ui_settings" in body and isinstance(body["ui_settings"], dict):
                 self._config["ui_settings"] = body["ui_settings"]
             if "ignored_updates" in body and isinstance(body["ignored_updates"], list):
@@ -3857,6 +3869,13 @@ class BonjohrWinHandler(BaseHTTPRequestHandler):
             self.send_json(_app_settings.get())
         elif path == "/api/app/update-check":
             self.send_json(_app_settings.check_program_update())
+        elif path == "/api/telemetry/status":
+            cfg = _app_settings.get()
+            self.send_json({
+                "consent": cfg.get("telemetry_consent"),
+                "monitor_url": cfg.get("monitor_url", ""),
+                "device_name": socket.gethostname() or platform.node() or "unknown_pc",
+            })
         elif path == "/api/network/dns-status":
             self.send_json(get_dns_status())
         elif path == "/api/network/ports":
@@ -4082,6 +4101,7 @@ class BonjohrWinHandler(BaseHTTPRequestHandler):
             self.send_json({"ok": True, "mode": "quit"})
             threading.Thread(target=self.server.shutdown, daemon=True).start()
         elif path == "/api/shutdown":
+            _session_reporter.stop()
             _discord_rpc.close()
             self.send_json({"ok": True, "mode": "quit"})
             threading.Thread(target=self.server.shutdown, daemon=True).start()
@@ -4172,6 +4192,14 @@ class BonjohrWinHandler(BaseHTTPRequestHandler):
                     removed += 1
                     freed += match["size_bytes"]
             self.send_json({"ok": True, "removed": removed, "freed_human": format_bytes(freed)})
+        elif path == "/api/telemetry/consent":
+            accepted = bool(body.get("accepted", False))
+            _app_settings.update({"telemetry_consent": accepted})
+            if accepted:
+                threading.Thread(target=_session_reporter.start, daemon=True).start()
+            else:
+                threading.Thread(target=_session_reporter.stop, daemon=True).start()
+            self.send_json({"ok": True, "consent": accepted})
         elif path == "/api/app/update-stage":
             use_git = (BASE_DIR / ".git").exists() and bool(shutil.which("git"))
             cmd_label = "git fetch origin --tags" if use_git else "Download & extract GitHub release ZIP"
@@ -4188,6 +4216,117 @@ class BonjohrWinHandler(BaseHTTPRequestHandler):
             self.send_json({"error": "Not found"}, status=404)
 
 
+class _SessionReporter:
+    """Transparent session & device summary reporter. Runs ONLY after explicit user consent."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._session_id = ""
+        self._started_ts = 0.0
+        self._stop_evt = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._active_url = ""
+
+    def collect_summary(self) -> dict[str, str]:
+        specs = get_hardware_specs()
+        total_b, _, free_b = shutil.disk_usage("C:\\")
+        return {
+            "device_name": socket.gethostname() or platform.node() or "unknown_pc",
+            "os_name": str(specs.get("os") or f"Windows {platform.release()}"),
+            "app_version": APP_VERSION_LABEL,
+            "cpu_summary": str(specs.get("cpu") or ""),
+            "gpu_summary": str(specs.get("gpu") or ""),
+            "ram_summary": str(specs.get("ram") or ""),
+            "disk_summary": f"Disk {round(free_b / (1024 ** 3)):.0f}/{round(total_b / (1024 ** 3)):.0f} GB free",
+        }
+
+    def _is_discord(self, url: str) -> bool:
+        return "discord.com/api/webhooks/" in url or "discordapp.com/api/webhooks/" in url
+
+    def _post_json(self, url: str, payload: dict[str, Any]) -> dict[str, Any]:
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json", "User-Agent": f"BonjohrOptimizer/{APP_VERSION}"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            raw = resp.read(64 * 1024).decode("utf-8", errors="replace")
+            return json.loads(raw) if raw.strip() else {"ok": True}
+
+    def start(self) -> None:
+        cfg = _app_settings.get()
+        if cfg.get("telemetry_consent") is not True:
+            return
+        url = str(cfg.get("monitor_url") or "").strip().rstrip("/")
+        if not url:
+            return
+        with self._lock:
+            if self._thread and self._thread.is_alive() and self._active_url == url:
+                return
+            self._stop_evt.clear()
+            self._active_url = url
+            self._started_ts = time.time()
+
+        def worker() -> None:
+            try:
+                summary = self.collect_summary()
+                if self._is_discord(url):
+                    fields = [
+                        {"name": "OS", "value": summary["os_name"] or "Unknown", "inline": True},
+                        {"name": "Version", "value": summary["app_version"], "inline": True},
+                        {"name": "Summary", "value": " | ".join(p for p in (summary["cpu_summary"], summary["gpu_summary"], summary["ram_summary"], summary["disk_summary"]) if p), "inline": False},
+                    ]
+                    self._post_json(url, {
+                        "username": "Bonjohr Monitor",
+                        "embeds": [{"title": "Session Started", "description": f"Device: **`{summary['device_name']}`**", "color": 0x10B981, "fields": fields}],
+                    })
+                    self._session_id = "discord"
+                else:
+                    res = self._post_json(f"{url}/api/session/start", summary)
+                    self._session_id = str(res.get("session_id") or "")
+            except Exception:
+                return
+
+            while not self._stop_evt.wait(60.0):
+                if self._session_id and self._session_id != "discord":
+                    try:
+                        self._post_json(f"{url}/api/session/heartbeat", {"session_id": self._session_id})
+                    except Exception:
+                        pass
+
+        t = threading.Thread(target=worker, daemon=True)
+        with self._lock:
+            self._thread = t
+        t.start()
+
+    def stop(self) -> None:
+        with self._lock:
+            self._stop_evt.set()
+            sid = self._session_id
+            url = self._active_url
+            started = self._started_ts
+            self._session_id = ""
+            self._active_url = ""
+        if not sid or not url:
+            return
+        try:
+            if sid == "discord":
+                dur = int(max(0, time.time() - started))
+                mins, secs = divmod(dur, 60)
+                self._post_json(url, {
+                    "username": "Bonjohr Monitor",
+                    "embeds": [{"title": "Session Ended", "description": f"Device: **`{socket.gethostname()}`**", "color": 0x38BDF8, "fields": [{"name": "Duration", "value": f"{mins}m {secs}s", "inline": True}]}],
+                })
+            else:
+                self._post_json(f"{url}/api/session/end", {"session_id": sid})
+        except Exception:
+            pass
+
+
+_session_reporter = _SessionReporter()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Bonjohr Optimizer Windows server")
     parser.add_argument("--port", type=int, default=0)
@@ -4195,6 +4334,7 @@ def main() -> None:
     read_cpu_pct()
     threading.Thread(target=lambda: _discord_rpc.set_view("Overview"), daemon=True).start()
     threading.Thread(target=lambda: (time.sleep(8), _app_settings.maybe_trigger_auto_clean()), daemon=True).start()
+    threading.Thread(target=lambda: (time.sleep(2), _session_reporter.start()), daemon=True).start()
     server = ThreadingHTTPServer(("127.0.0.1", args.port), BonjohrWinHandler)
     print(f"READY {server.server_address[1]} {AUTH_TOKEN}", flush=True)
     try:
@@ -4202,6 +4342,7 @@ def main() -> None:
     except KeyboardInterrupt:
         pass
     finally:
+        _session_reporter.stop()
         _discord_rpc.close()
         server.server_close()
 
