@@ -77,10 +77,10 @@ function buildCarGaugeSvg(idPrefix, colorHex) {
     <path class="gauge-arc" id="${idPrefix}Arc" d="${d}" stroke="${colorHex}" stroke-dasharray="${arcLen.toFixed(1)}" stroke-dashoffset="${arcLen.toFixed(1)}" data-len="${arcLen.toFixed(1)}" />
     ${ticks}
     <g class="gauge-needle" id="${idPrefix}Needle" style="transform:rotate(-120deg)">
-      <polygon points="87.5,92 92.5,92 90,34" fill="#f8fafc" />
+      <polygon points="87.5,92 92.5,92 90,30.5" fill="#f8fafc" />
       <circle cx="90" cy="92" r="7" fill="#0d1424" stroke="${colorHex}" stroke-width="3" />
     </g>
-    <text class="gauge-readout" id="${idPrefix}Val" x="90" y="128">—%</text>
+    <text class="gauge-readout" id="${idPrefix}Val" x="92.5" y="128">—%</text>
   </svg>`;
 }
 
@@ -91,7 +91,10 @@ function updateCarGauge(idPrefix, pct, labelText) {
   const val = document.getElementById(`${idPrefix}Val`);
   if (arc) {
     const len = parseFloat(arc.dataset.len || "276");
-    arc.style.strokeDashoffset = (len * (1 - clamped / 100)).toFixed(1);
+    // Compensate 5px round stroke-linecap overhang so the leading edge aligns flush with the needle
+    const rawFill = len * (clamped / 100);
+    const fill = clamped <= 0 ? 0 : Math.max(0.5, rawFill - 5);
+    arc.style.strokeDashoffset = (len - fill).toFixed(1);
     const col = arc.dataset.baseColor || arc.getAttribute("stroke");
     if (col) {
       arc.style.stroke = col;
