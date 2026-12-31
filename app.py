@@ -911,12 +911,13 @@ def get_all_disks() -> list[dict[str, Any]]:
     # Put Bazzite system drive first, then by size descending
     disks.sort(key=lambda d: (0 if d["mount"] in ("/", "/var/home") else 1, -d["total"]))
     if not disks:
-        du = get_disk_usage("/")
+        fallback_mount = "/var/home" if Path("/var/home").is_dir() else "/"
+        du = get_disk_usage(fallback_mount)
         disks.append(
             {
-                "id": "/",
+                "id": fallback_mount,
                 "name": "Bazzite (System)",
-                "mount": "/",
+                "mount": fallback_mount,
                 "model": "",
                 "kind": "Disk",
                 "fstype": "",

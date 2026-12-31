@@ -895,6 +895,8 @@ document.getElementById("baCopy")?.addEventListener("click", async () => {
 });
 
 let _hsUpdateCount = 0;
+let _lastHealthScore = null;
+let _fixAllRunning = false;
 function renderHealthScore(s) {
   const arc = document.getElementById("hsArc");
   const num = document.getElementById("hsNum");
@@ -915,7 +917,10 @@ function renderHealthScore(s) {
 
   const pp = String(s.power_profile || "").toLowerCase();
   const isPerf = pp.includes("e9a42b02") || pp.includes("8c5e7fda") || pp.includes("throughput") || pp.includes("latency");
+  const isSaver = pp.includes("a1841308") || pp.includes("powersave") || pp.includes("power-saver");
   if (isPerf) chips.push({ t: "Perf Plan ✓", c: "emerald-chip" });
+  else if (isSaver) { score -= 8; chips.push({ t: "Power Saver", c: "" }); }
+  else if (!pp || pp === "unknown") { score -= 8; chips.push({ t: "Power Plan ?", c: "" }); }
   else { score -= 8; chips.push({ t: "Balanced Plan", c: "" }); }
 
   const diskPct = Number(s.disk?.used_pct || 0);
@@ -936,11 +941,21 @@ function renderHealthScore(s) {
   lbl.textContent = score >= 80 ? "Optimal" : score >= 55 ? "Good" : "Needs Attention";
   lbl.className = `chip ${score >= 80 ? "emerald-chip" : ""}`;
   chipsHost.innerHTML = chips.map((ch) => `<span class="chip ${ch.c}">${escapeHtml(ch.t)}</span>`).join("");
+
+  _lastHealthScore = score;
+  const fixBtn = document.getElementById("btnFixAll");
+  if (fixBtn && !_fixAllRunning) {
+    const isMax = score >= 100;
+    fixBtn.disabled = isMax;
+    fixBtn.title = isMax ? "System Health Score is already 100%." : "";
+  }
 }
 
 document.getElementById("btnFixAll")?.addEventListener("click", async () => {
   const btn = document.getElementById("btnFixAll");
+  if (_fixAllRunning || (_lastHealthScore !== null && _lastHealthScore >= 100)) return;
   const beforeRam = lastStats?.memory?.used_pct ?? 0;
+  _fixAllRunning = true;
   btn.disabled = true;
   btn.textContent = "Optimizing…";
   try {
@@ -969,8 +984,11 @@ document.getElementById("btnFixAll")?.addEventListener("click", async () => {
   } catch (err) {
     toast(`Fix All error: ${err.message}`, "err");
   } finally {
-    btn.disabled = false;
+    _fixAllRunning = false;
     btn.textContent = "Fix All";
+    const isMax = _lastHealthScore !== null && _lastHealthScore >= 100;
+    btn.disabled = isMax;
+    btn.title = isMax ? "System Health Score is already 100%." : "";
   }
 });
 
@@ -2237,6 +2255,23 @@ document.getElementById("setUpdateUrl").addEventListener("change", async (e) => 
   }
 });
 
+let _selfUpdateAvailable = false; // only enabled when Check Updates finds a newer version
+function syncSelfUpdateButton(customTitle = "") {
+  const selfBtn = document.getElementById("btnSelfUpdate");
+  if (!selfBtn) return;
+  const enabled = Boolean(_selfUpdateAvailable);
+  selfBtn.disabled = !enabled;
+  selfBtn.title = customTitle || (enabled ? "Update to the latest version." : "No update available — click Check Updates first.");
+}
+syncSelfUpdateButton();
+
+document.getElementById("setUpdateUrl")?.addEventListener("input", () => {
+  if (_selfUpdateAvailable) {
+    _selfUpdateAvailable = false;
+    syncSelfUpdateButton("URL changed — click Check Updates first.");
+  }
+});
+
 document.getElementById("btnCheckProgramUpdate").addEventListener("click", async () => {
   const btn = document.getElementById("btnCheckProgramUpdate");
   const msg = document.getElementById("appUpdateMsg");
@@ -2248,10 +2283,18 @@ document.getElementById("btnCheckProgramUpdate").addEventListener("click", async
     const url = document.getElementById("setUpdateUrl").value.trim();
     await api("/api/settings/app", { method: "POST", body: JSON.stringify({ update_url: url }) });
     const res = await api("/api/app/update-check");
+    _selfUpdateAvailable = Boolean(res.update_available);
+    syncSelfUpdateButton(
+      _selfUpdateAvailable
+        ? `Update to ${res.latest_label}`
+        : "You are already on the latest version."
+    );
     msg.textContent = res.message || `Version ${res.current_label} installed.`;
     badge.textContent = res.update_available ? `${res.current_label} → ${res.latest_label}` : res.current_label;
     toast(res.update_available ? `New version ${res.latest_label} available!` : `Up to date (${res.current_label}).`, res.update_available ? "info" : "ok");
   } catch (err) {
+    _selfUpdateAvailable = false;
+    syncSelfUpdateButton("Update check failed — try again.");
     msg.textContent = `Update check failed: ${err.message}`;
     toast(err.message, "err");
   } finally {
@@ -2273,17 +2316,21 @@ document.getElementById("setCloseToTray").addEventListener("change", async (e) =
 
 document.getElementById("btnSelfUpdate").addEventListener("click", async () => {
   const btn = document.getElementById("btnSelfUpdate");
+  if (!_selfUpdateAvailable) return;
   btn.disabled = true;
   try {
     const res = await api("/api/app/self-update", { method: "POST", body: "{}" });
     pollJob(res.job_id, (job) => {
-      btn.disabled = false;
       if (job.status === "done") {
+        _selfUpdateAvailable = false;
+        syncSelfUpdateButton("You are already on the latest version.");
         toast("Updated from GitHub! Reloading…", "ok");
+      } else {
+        syncSelfUpdateButton();
       }
     });
   } catch (err) {
-    btn.disabled = false;
+    syncSelfUpdateButton();
     toast(err.message, "err");
   }
 });
