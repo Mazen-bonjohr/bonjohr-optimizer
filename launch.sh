@@ -7,9 +7,14 @@ mkdir -p "$RUNTIME_DIR"
 INFO_FILE="$RUNTIME_DIR/server.info"
 PID_FILE="$RUNTIME_DIR/server.pid"
 
-# If already open and backend alive, just focus existing window
+FORCE_RESTART=0
+if [[ "${1:-}" == "--restart" ]]; then
+  FORCE_RESTART=1
+fi
+
+# If already open and backend alive, just focus existing window (unless --restart)
 EXISTING_WID="$(DISPLAY="${DISPLAY:-:0}" wmctrl -lx 2>/dev/null | awk 'tolower($0) ~ /bonjohr-optimizer/ {print $1; exit}' || true)"
-if [[ -n "$EXISTING_WID" && -f "$PID_FILE" ]]; then
+if [[ "$FORCE_RESTART" == "0" && -n "$EXISTING_WID" && -f "$PID_FILE" ]]; then
   OLD_PID="$(cat "$PID_FILE" 2>/dev/null || true)"
   if [[ -n "$OLD_PID" ]] && kill -0 "$OLD_PID" 2>/dev/null; then
     DISPLAY="${DISPLAY:-:0}" wmctrl -i -a "$EXISTING_WID" 2>/dev/null || true

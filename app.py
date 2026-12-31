@@ -2948,12 +2948,20 @@ def execute_self_update_job(job_id: str) -> None:
         append_job_log(job_id, "\nUpdate complete! Relaunching Bonjohr Optimizer...")
         finish_job(job_id, "done", {"restarting": True, "up_to_date": False})
         def relaunch() -> None:
-            time.sleep(1.5)
+            time.sleep(1.0)
+            launcher = str((BASE_DIR / "launch.sh").resolve())
+            # Spawn detached restart helper BEFORE closing windows so trap cleanup cannot kill it
+            subprocess.Popen(
+                ["bash", "-c", 'sleep 1.0; exec "$1" --restart', "_", launcher],
+                start_new_session=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env=os.environ.copy(),
+            )
+            time.sleep(0.2)
             _stop_tray_helper()
             _close_app_windows()
-            time.sleep(0.5)
-            launcher = str((BASE_DIR / "launch.sh").resolve())
-            subprocess.Popen([launcher], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         threading.Thread(target=relaunch, daemon=True).start()
     else:
         append_job_log(job_id, "\nUpdate failed — check Activity Log.")
