@@ -2,24 +2,72 @@
 
 A lightweight, **zero-dependency** (Python 3 stdlib + shared HTML/CSS/JS UI) desktop optimizer built for **both Bazzite (Linux) and Windows**, synced through the same GitHub repository.
 
-## Launch on Bazzite (Linux)
+## Download & Install
 
-- From your **KDE Application Menu**: search **Bonjohr Optimizer**
-- Or from a terminal:
-  ```bash
-  ./launch.sh
-  ```
+### Bazzite (Linux)
 
-## Launch & Sync on Windows
+**Requirements:** Python 3 and Git (included on Bazzite). Optional: Chrome Flatpak (`com.google.Chrome`) for a standalone app window — otherwise it opens in your default browser.
 
-1. Install **Python 3** (e.g. `winget install Python.Python.3.12`) and **Git**.
-2. Clone this repo once on Windows:
+1. **Download (clone) the repo:**
+   ```bash
+   git clone https://github.com/Mazen-bonjohr/bonjohr-optimizer.git ~/Projects/bonjohr-optimizer
+   cd ~/Projects/bonjohr-optimizer
+   chmod +x launch.sh
+   ```
+   *(Or open the [GitHub repo](https://github.com/Mazen-bonjohr/bonjohr-optimizer) → **Code** → **Download ZIP**, then extract it.)*
+
+2. **Launch:**
+   ```bash
+   ./launch.sh
+   ```
+   Or search **Bonjohr Optimizer** in your **KDE Application Menu** once you add the shortcut below.
+
+3. **Optional — Add to KDE Application Menu:**
+   ```bash
+   cat > ~/.local/share/applications/bonjohr-optimizer.desktop <<EOF
+   [Desktop Entry]
+   Type=Application
+   Name=Bonjohr Optimizer
+   Comment=Bazzite-native performance, cleanup, update, and system tweak dashboard
+   Exec=$HOME/Projects/bonjohr-optimizer/launch.sh
+   Icon=$HOME/Projects/bonjohr-optimizer/icon-kde.png
+   Terminal=false
+   Categories=System;Utility;
+   StartupNotify=true
+   EOF
+   ```
+
+4. **Update later:**
+   ```bash
+   cd ~/Projects/bonjohr-optimizer && git pull --ff-only
+   ```
+
+### Windows
+
+**Requirements:** Python 3 and Git.
+```bat
+winget install Python.Python.3.12
+winget install Git.Git
+```
+
+1. **Download (clone) the repo:**
    ```bat
    git clone https://github.com/Mazen-bonjohr/bonjohr-optimizer.git
+   cd bonjohr-optimizer
    ```
-3. Double-click **`Bonjohr Optimizer.exe`** (frameless native WebView2 window with embedded icon, single-instance guard, and System Tray support) or **`launch.bat`**.
+   *(Or open the [GitHub repo](https://github.com/Mazen-bonjohr/bonjohr-optimizer) → **Code** → **Download ZIP**, then extract it.)*
+
+2. **Launch:**
+   Double-click **`Bonjohr Optimizer.exe`** (frameless native WebView2 window with embedded icon, single-instance guard, and System Tray support) or **`launch.bat`**.
    - Run **`Bonjohr Optimizer.exe`** as Administrator when you want full cleaning of `C:\Windows\Temp`, `C:\Windows\Prefetch`, `Program Files`, or `HKLM` registry leftovers.
-4. Double-click **`sync.bat`** anytime to pull the latest updates from GitHub (`git pull --ff-only`).
+
+3. **Update later:**
+   Double-click **`sync.bat`** anytime to pull the latest updates from GitHub (`git pull --ff-only`).
+
+### Direct ZIP / Releases
+
+- **Latest source (v1.6):** [github.com/Mazen-bonjohr/bonjohr-optimizer](https://github.com/Mazen-bonjohr/bonjohr-optimizer) → **Code** → **Download ZIP**
+- **GitHub Releases:** [github.com/Mazen-bonjohr/bonjohr-optimizer/releases](https://github.com/Mazen-bonjohr/bonjohr-optimizer/releases) *(latest published release is currently `v1.3`; clone `main` or download the ZIP for `v1.6`)*
 
 ## Features
 
