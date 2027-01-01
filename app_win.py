@@ -4,9 +4,12 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import csv
 import ctypes
 import ctypes.wintypes
 import hashlib
+import io
 import json
 import mimetypes
 import os
@@ -42,16 +45,15 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = (BASE_DIR / "web").resolve()
 AUTH_TOKEN = secrets.token_urlsafe(24)
 
-APP_VERSION = "1.8.8"
-APP_VERSION_LABEL = "1.8.8"
+APP_VERSION = "1.8.9"
+APP_VERSION_LABEL = "1.8.9"
 DEFAULT_GITHUB_REPO = "Mazen-bonjohr/bonjohr-optimizer"
 APP_CHANGELOG = [
-    "Added view-aware live polling (3s on Overview & Task Manager, paused with dimmed badge on other tabs or when hidden)",
-    "Added Essential App Installer tab in App Manager for both Windows (Winget) and Bazzite (Flathub/Homebrew), including TickTick & Notion",
-    "Added Windows Repair Tools card (DISM RestoreHealth + SFC scannow) in Tweaks & Health",
-    "Added Disable Copilot & Recall reversible toggle to Windows tweaks",
-    "Replaced Quick Actions with live CPU Telemetry card and moved System Uptime to the top bar",
-    "Cut idle GPU & CPU usage dramatically (removed heavy backdrop-filter blur layers & infinite Live dot pulse)",
+    "Added dedicated Network & VPN main section (DNS switcher, network repair, VPN & country switcher, DNS flush) and kept Boost & RAM focused on RAM & boost",
+    "Added VPN & Country Switcher with free VPNGate servers (US prioritized), WireGuard/OpenVPN import, CLI detection, and zero-storage one-time OpenVPN login",
+    "Fixed Live Memory Breakdown double-counting (Active Used + Disk Cache / Buffers + Free now matches total RAM)",
+    "Removed Active GPU Apps card and GPU Apps tab from Task Manager",
+    "Improved Windows DNS switching to target the active default-route adapter with clear admin error messages",
 ]
 
 LOCALAPPDATA = Path(os.environ.get("LOCALAPPDATA") or (HOME / "AppData" / "Local"))
@@ -2227,10 +2229,8 @@ _WIN_ESSENTIALS: list[dict[str, str]] = [
     {"id": "Microsoft.VisualStudioCode", "name": "VS Code", "category": "Dev", "manager": "winget", "desc": "Popular extensible code editor"},
     {"id": "Git.Git", "name": "Git", "category": "Dev", "manager": "winget", "desc": "Distributed version control system"},
     {"id": "Google.Chrome", "name": "Google Chrome", "category": "Browser", "manager": "winget", "desc": "Fast web browser"},
-    {"id": "Mozilla.Firefox", "name": "Firefox", "category": "Browser", "manager": "winget", "desc": "Privacy-focused open-source browser"},
     {"id": "Spotify.Spotify", "name": "Spotify", "category": "Media", "manager": "winget", "desc": "Music & podcast streaming"},
     {"id": "Telegram.TelegramDesktop", "name": "Telegram", "category": "Chat", "manager": "winget", "desc": "Fast cloud messaging app"},
-    {"id": "qBittorrent.qBittorrent", "name": "qBittorrent", "category": "Tools", "manager": "winget", "desc": "Open-source torrent client"},
 ]
 _WIN_ESSENTIALS_BY_ID = {x["id"]: x for x in _WIN_ESSENTIALS}
 
@@ -3231,11 +3231,15 @@ def _parallel_dns_pings() -> dict[str, float | None]:
 
 
 def _get_dns_status_uncached() -> dict[str, Any]:
-    conn_name = "Active Adapter"
+    conn_name = "No active adapter"
     servers: list[str] = []
     rc, out, _ = run_ps(
-        "$a = Get-NetAdapter | Where-Object {$_.Status -eq 'Up'} | Select-Object -First 1; "
-        "if ($a) { $d = (Get-DnsClientServerAddress -InterfaceIndex $a.ifIndex -AddressFamily IPv4).ServerAddresses; "
+        "$r = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | "
+        "Sort-Object RouteMetric, InterfaceMetric | Select-Object -First 1; "
+        "$a = if ($r) { Get-NetAdapter -InterfaceIndex $r.ifIndex -ErrorAction SilentlyContinue } else { $null }; "
+        "if (-not $a) { $a = Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object {$_.Status -eq 'Up'} | Select-Object -First 1 }; "
+        "if (-not $a) { $a = Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object {$_.Status -eq 'Up'} | Select-Object -First 1 }; "
+        "if ($a) { $d = (Get-DnsClientServerAddress -InterfaceIndex $a.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue).ServerAddresses; "
         "@{name=$a.Name; servers=@($d)} | ConvertTo-Json -Compress }",
         timeout=8,
     )
@@ -3272,18 +3276,438 @@ def get_dns_status() -> dict[str, Any]:
 
 def execute_dns_switch_job(job_id: str, preset: str) -> None:
     if preset == "auto":
-        script = "Get-NetAdapter | Where-Object {$_.Status -eq 'Up'} | Set-DnsClientServerAddress -ResetServerAddresses"
+        action = "Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ResetServerAddresses"
     elif preset in _DNS_PRESETS:
         p1, p2 = _DNS_PRESETS[preset]
-        script = f"Get-NetAdapter | Where-Object {{$_.Status -eq 'Up'}} | Set-DnsClientServerAddress -ServerAddresses ('{p1}','{p2}')"
+        action = f"Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ServerAddresses ('{p1}','{p2}')"
     else:
+        append_job_log(job_id, f"ERROR: Unknown DNS preset '{preset}'.")
         finish_job(job_id, "error")
         return
-    rc = run_cmd_streaming(job_id, ["powershell", "-NoProfile", "-Command", script], timeout=20)
+    script = (
+        "$ErrorActionPreference = 'Stop'; "
+        "$r = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | "
+        "Sort-Object RouteMetric, InterfaceMetric | Select-Object -First 1; "
+        "$a = if ($r) { Get-NetAdapter -InterfaceIndex $r.ifIndex -ErrorAction SilentlyContinue } else { $null }; "
+        "if (-not $a) { $a = Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object {$_.Status -eq 'Up'} | Select-Object -First 1 }; "
+        "if (-not $a) { throw 'No active network adapter found.' }; "
+        f"{action}; "
+        "Write-Output \"Updated DNS on adapter: $($a.Name)\""
+    )
+    rc = run_cmd_streaming(job_id, ["powershell", "-NoProfile", "-Command", script], timeout=25)
+    if rc != 0:
+        if not _is_admin():
+            append_job_log(job_id, "ERROR: Administrator privileges are required to change DNS settings on Windows.")
+        finish_job(job_id, "error", {"exit_code": rc})
+        return
     run_cmd_streaming(job_id, ["ipconfig", "/flushdns"], timeout=15)
     with _cache_lock:
         _static_cache.pop("dns_status", None)
-    finish_job(job_id, "done" if rc == 0 else "error")
+    append_job_log(job_id, f"\nDNS switched to {preset} successfully.")
+    finish_job(job_id, "done")
+
+
+# ---------------------------------------------------------------------------
+# VPN Manager (VPNGate free servers + WireGuard/OpenVPN import + VPN CLIs)
+# ---------------------------------------------------------------------------
+VPN_DIR = Path(os.environ.get("APPDATA", str(HOME))) / "bonjohr-optimizer" / "vpn"
+_vpn_lock = threading.Lock()
+_vpngate_cache: dict[str, Any] = {"ts": 0.0, "servers": [], "configs": {}}
+_vpn_active_proc: subprocess.Popen[str] | None = None
+_vpn_active_name: str = ""
+_VPNGATE_API_URL = "https://www.vpngate.net/api/iphone/"
+_DANGEROUS_OVPN_DIRECTIVES = {
+    "script-security", "up", "down", "route-up", "route-pre-down", "ipchange",
+    "client-connect", "client-disconnect", "learn-address", "auth-user-pass-verify",
+    "tls-verify", "plugin", "setenv", "setenv-safe", "log", "log-append",
+    "writepid", "chroot", "config", "management", "management-client", "status",
+    "daemon", "cd",
+}
+
+
+def _sanitize_ovpn(text: str, add_legacy_ciphers: bool = False) -> str:
+    out_lines: list[str] = []
+    in_block = False
+    has_data_ciphers = False
+    has_fallback = False
+    for raw in text.replace("\r\n", "\n").replace("\r", "\n").splitlines():
+        s = raw.strip()
+        low = s.lower()
+        if re.match(r"^<[a-z0-9\-]+>$", low):
+            in_block = True
+            out_lines.append(raw)
+            continue
+        if re.match(r"^</[a-z0-9\-]+>$", low):
+            in_block = False
+            out_lines.append(raw)
+            continue
+        if in_block or not s or s.startswith("#") or s.startswith(";"):
+            out_lines.append(raw)
+            continue
+        directive = s.split(None, 1)[0].lower()
+        if directive in _DANGEROUS_OVPN_DIRECTIVES:
+            continue
+        if directive == "data-ciphers":
+            has_data_ciphers = True
+        elif directive == "data-ciphers-fallback":
+            has_fallback = True
+        out_lines.append(raw)
+    if add_legacy_ciphers:
+        if not has_data_ciphers:
+            out_lines.append("data-ciphers AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305:AES-128-CBC")
+        if not has_fallback:
+            out_lines.append("data-ciphers-fallback AES-128-CBC")
+    return "\n".join(out_lines) + "\n"
+
+
+def _safe_vpn_slug(val: str, fallback: str = "vpn-profile") -> str:
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", (val or "").strip()).strip("-._")
+    return slug[:64] or fallback
+
+
+def _find_openvpn_exe() -> str | None:
+    p = shutil.which("openvpn")
+    if p:
+        return p
+    for cand in (
+        r"C:\Program Files\OpenVPN\bin\openvpn.exe",
+        r"C:\Program Files (x86)\OpenVPN\bin\openvpn.exe",
+    ):
+        if Path(cand).is_file():
+            return cand
+    return None
+
+
+def _fetch_public_ip_info() -> dict[str, str]:
+    try:
+        req = urllib.request.Request("https://ipwho.is/", headers={"User-Agent": f"BonjohrOptimizer/{APP_VERSION_LABEL}"})
+        with urllib.request.urlopen(req, timeout=3.5) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+        if isinstance(data, dict) and data.get("success", True):
+            return {
+                "ip": str(data.get("ip") or ""),
+                "country": str(data.get("country") or ""),
+                "country_code": str(data.get("country_code") or "").upper(),
+            }
+    except Exception:
+        pass
+    return {"ip": "", "country": "", "country_code": ""}
+
+
+def _invalidate_vpn_cache() -> None:
+    with _cache_lock:
+        _static_cache.pop("vpn_ip", None)
+
+
+def _list_saved_win_vpn_profiles() -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    if VPN_DIR.is_dir():
+        for fp in sorted(VPN_DIR.iterdir()):
+            if fp.is_file() and fp.suffix.lower() in (".ovpn", ".conf"):
+                needs_auth = False
+                if fp.suffix.lower() == ".ovpn" and not fp.stem.startswith("Bonjohr-VPNGate-"):
+                    try:
+                        needs_auth = bool(re.search(r"^\s*auth-user-pass\b", fp.read_text(encoding="utf-8", errors="ignore"), re.M | re.I))
+                    except OSError:
+                        pass
+                items.append({
+                    "uuid": str(fp.name),
+                    "name": fp.stem,
+                    "type": "openvpn" if fp.suffix.lower() == ".ovpn" else "wireguard",
+                    "active": bool(_vpn_active_proc and _vpn_active_proc.poll() is None and _vpn_active_name == fp.stem),
+                    "is_vpngate": fp.stem.startswith("Bonjohr-VPNGate-"),
+                    "needs_auth": needs_auth,
+                })
+    return items
+
+
+def _detect_vpn_clis() -> list[dict[str, Any]]:
+    clis: list[dict[str, Any]] = []
+    if shutil.which("nordvpn"):
+        rc, out, _ = run_cmd(["nordvpn", "status"], timeout=4)
+        low = (out or "").lower()
+        connected = rc == 0 and "status: connected" in low
+        status_line = next((l.strip() for l in (out or "").splitlines() if "status:" in l.lower()), "Installed")
+        clis.append({"id": "nordvpn", "name": "NordVPN", "installed": True, "connected": connected, "status": status_line, "supports_country": True})
+    if shutil.which("warp-cli"):
+        rc, out, _ = run_cmd(["warp-cli", "status"], timeout=4)
+        low = (out or "").lower()
+        connected = rc == 0 and "connected" in low and "disconnected" not in low
+        clis.append({"id": "warp-cli", "name": "Cloudflare WARP", "installed": True, "connected": connected, "status": (out or "Installed").splitlines()[0], "supports_country": False})
+    if shutil.which("tailscale"):
+        rc, out, _ = run_cmd(["tailscale", "status", "--json"], timeout=4)
+        connected = False
+        status_line = "Installed"
+        if rc == 0 and out:
+            try:
+                d = json.loads(out)
+                state = str(d.get("BackendState") or "")
+                connected = state == "Running"
+                status_line = state or "Installed"
+            except Exception:
+                pass
+        clis.append({"id": "tailscale", "name": "Tailscale", "installed": True, "connected": connected, "status": status_line, "supports_country": False})
+    if shutil.which("mullvad"):
+        rc, out, _ = run_cmd(["mullvad", "status"], timeout=4)
+        low = (out or "").lower()
+        connected = rc == 0 and low.startswith("connected")
+        clis.append({"id": "mullvad", "name": "Mullvad VPN", "installed": True, "connected": connected, "status": (out or "Installed").splitlines()[0], "supports_country": False})
+    return clis
+
+
+def get_vpn_status() -> dict[str, Any]:
+    profiles = _list_saved_win_vpn_profiles()
+    clis = _detect_vpn_clis()
+    active_name = ""
+    active_type = ""
+    active_uuid = ""
+    for p in profiles:
+        if p["active"]:
+            active_name, active_type, active_uuid = p["name"], p["type"], p["uuid"]
+            break
+    if not active_name:
+        for c in clis:
+            if c["connected"] and c["id"] != "tailscale":
+                active_name, active_type = c["name"], c["id"]
+                break
+    ip_info = get_cached("vpn_ip", 20.0, _fetch_public_ip_info)
+    return {
+        "connected": bool(active_name),
+        "active_name": active_name,
+        "active_type": active_type,
+        "active_uuid": active_uuid,
+        "public_ip": ip_info.get("ip", ""),
+        "country": ip_info.get("country", ""),
+        "country_code": ip_info.get("country_code", ""),
+        "profiles": profiles,
+        "clis": clis,
+        "nm_available": False,
+        "ovpn_available": bool(_find_openvpn_exe()),
+        "wg_available": bool(shutil.which("wireguard")),
+    }
+
+
+def get_vpngate_servers(refresh: bool = False) -> dict[str, Any]:
+    now = time.time()
+    with _vpn_lock:
+        if not refresh and _vpngate_cache["servers"] and now - _vpngate_cache["ts"] < 300:
+            return {"servers": _vpngate_cache["servers"], "fetched_at": int(_vpngate_cache["ts"]), "cached": True}
+    try:
+        req = urllib.request.Request(_VPNGATE_API_URL, headers={"User-Agent": f"BonjohrOptimizer/{APP_VERSION_LABEL}"})
+        with urllib.request.urlopen(req, timeout=14) as resp:
+            raw_csv = resp.read().decode("utf-8", errors="replace")
+    except Exception as exc:
+        with _vpn_lock:
+            if _vpngate_cache["servers"]:
+                return {"servers": _vpngate_cache["servers"], "fetched_at": int(_vpngate_cache["ts"]), "cached": True, "warning": str(exc)}
+        return {"servers": [], "error": f"Could not reach VPNGate: {exc}"}
+    lines = [l for l in raw_csv.splitlines() if l.strip() and not l.startswith("*") and not l.startswith("#")]
+    parsed: list[tuple[int, dict[str, Any], str]] = []
+    for row in csv.reader(io.StringIO("\n".join(lines))):
+        if len(row) < 15:
+            continue
+        hostname, ip, score_s, ping_s, speed_s, country_long, country_short, sessions_s = row[:8]
+        b64_cfg = row[14].strip()
+        if not ip or not b64_cfg or not country_long or not re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", ip.strip()):
+            continue
+        score = int(score_s) if score_s.lstrip("-").isdigit() else 0
+        ping_ms = int(ping_s) if ping_s.isdigit() else None
+        try:
+            speed_mbps = round(int(speed_s) / 1_000_000, 1)
+        except ValueError:
+            speed_mbps = 0.0
+        sessions = int(sessions_s) if sessions_s.isdigit() else 0
+        cc = re.sub(r"[^A-Za-z]", "", country_short.upper())[:4] or "XX"
+        sid = hashlib.sha1(f"{hostname}:{ip}:{cc}".encode("utf-8")).hexdigest()[:12]
+        parsed.append((score, {"id": sid, "hostname": hostname.strip(), "ip": ip.strip(), "country": country_long.strip(), "country_code": cc, "ping_ms": ping_ms, "speed_mbps": speed_mbps, "sessions": sessions, "score": score}, b64_cfg))
+    parsed.sort(key=lambda x: (x[1]["country_code"] != "US", -x[0]))
+    per_country: dict[str, int] = {}
+    servers: list[dict[str, Any]] = []
+    configs: dict[str, str] = {}
+    for _, srv, b64_cfg in parsed:
+        cc = srv["country_code"]
+        limit = 5 if cc == "US" else 3
+        if per_country.get(cc, 0) >= limit:
+            continue
+        per_country[cc] = per_country.get(cc, 0) + 1
+        servers.append(srv)
+        configs[srv["id"]] = b64_cfg
+        if len(servers) >= 80:
+            break
+    with _vpn_lock:
+        _vpngate_cache["ts"] = time.time()
+        _vpngate_cache["servers"] = servers
+        _vpngate_cache["configs"] = configs
+    return {"servers": servers, "fetched_at": int(_vpngate_cache["ts"]), "cached": False}
+
+
+def _stop_win_ovpn_proc() -> None:
+    global _vpn_active_proc, _vpn_active_name
+    if _vpn_active_proc and _vpn_active_proc.poll() is None:
+        try:
+            _vpn_active_proc.terminate()
+            _vpn_active_proc.wait(timeout=5)
+        except Exception:
+            try:
+                _vpn_active_proc.kill()
+            except Exception:
+                pass
+    _vpn_active_proc = None
+    _vpn_active_name = ""
+
+
+def _start_win_ovpn_job(job_id: str, ovpn_path: Path, label: str, username: str = "", password: str = "") -> None:
+    global _vpn_active_proc, _vpn_active_name
+    exe = _find_openvpn_exe()
+    if not exe:
+        append_job_log(job_id, "ERROR: OpenVPN is not installed. Install OpenVPN (winget install OpenVPNTechnologies.OpenVPN) to connect .ovpn profiles on Windows.")
+        finish_job(job_id, "error")
+        return
+    _stop_win_ovpn_proc()
+    auth_file = ""
+    try:
+        cmd = [exe, "--config", str(ovpn_path)]
+        if username or password:
+            if any(c in username for c in ("\n", "\r", "\x00")) or any(c in password for c in ("\n", "\r", "\x00")):
+                append_job_log(job_id, "ERROR: Invalid characters in username or password.")
+                finish_job(job_id, "error")
+                return
+            fd, auth_file = tempfile.mkstemp(prefix="bonjohr-vpn-")
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(f"{username}\n{password}\n")
+            cmd += ["--auth-user-pass", auth_file]
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+        _vpn_active_proc = proc
+        _vpn_active_name = label
+        time.sleep(3.5)
+        if proc.poll() is not None:
+            out = proc.stdout.read() if proc.stdout else ""
+            append_job_log(job_id, out[-1500:] if out else "OpenVPN exited immediately.")
+            _vpn_active_proc = None
+            _vpn_active_name = ""
+            finish_job(job_id, "error")
+            return
+        _invalidate_vpn_cache()
+        append_job_log(job_id, f"OpenVPN started for {label}.")
+        finish_job(job_id, "done")
+    except Exception as exc:
+        append_job_log(job_id, f"ERROR: {exc}")
+        finish_job(job_id, "error")
+    finally:
+        if auth_file:
+            try:
+                p = Path(auth_file)
+                if p.is_file():
+                    p.write_bytes(b"\x00" * max(1, p.stat().st_size))
+                    p.unlink(missing_ok=True)
+            except OSError:
+                pass
+        username = ""
+        password = ""
+
+
+def execute_vpngate_connect_job(job_id: str, server_id: str) -> None:
+    with _vpn_lock:
+        b64_cfg = _vpngate_cache["configs"].get(server_id, "")
+        srv = next((s for s in _vpngate_cache["servers"] if s["id"] == server_id), None)
+    if not b64_cfg or not srv:
+        append_job_log(job_id, "ERROR: Server expired from cache. Refresh the free server list and try again.")
+        finish_job(job_id, "error")
+        return
+    raw_ovpn = base64.b64decode(b64_cfg).decode("utf-8", errors="replace")
+    safe_ovpn = _sanitize_ovpn(raw_ovpn, add_legacy_ciphers=True)
+    VPN_DIR.mkdir(parents=True, exist_ok=True)
+    profile_name = f"Bonjohr-VPNGate-{srv['country_code']}-{srv['ip']}"
+    ovpn_path = VPN_DIR / f"{profile_name}.ovpn"
+    ovpn_path.write_text(safe_ovpn, encoding="utf-8")
+    _start_win_ovpn_job(job_id, ovpn_path, profile_name)
+
+
+def execute_vpn_connect_job(job_id: str, mode: str, profile_uuid: str = "", cli: str = "", country: str = "", username: str = "", password: str = "") -> None:
+    if mode == "nm":
+        fp = (VPN_DIR / Path(profile_uuid).name).resolve()
+        if not fp.is_file() or VPN_DIR.resolve() not in fp.parents:
+            append_job_log(job_id, "ERROR: Profile not found.")
+            finish_job(job_id, "error")
+            return
+        if fp.suffix.lower() == ".ovpn":
+            _start_win_ovpn_job(job_id, fp, fp.stem, username=username, password=password)
+        else:
+            append_job_log(job_id, f"Saved WireGuard config at {fp}. Import it in the WireGuard app to connect.")
+            finish_job(job_id, "done")
+        return
+    if mode == "cli":
+        if cli == "nordvpn" and shutil.which("nordvpn"):
+            cmd = ["nordvpn", "connect"]
+            clean = country.strip()
+            if clean:
+                if not re.fullmatch(r"[A-Za-z0-9 _-]{1,40}", clean):
+                    finish_job(job_id, "error")
+                    return
+                cmd.append(clean)
+        elif cli == "warp-cli" and shutil.which("warp-cli"):
+            cmd = ["warp-cli", "connect"]
+        elif cli == "tailscale" and shutil.which("tailscale"):
+            cmd = ["tailscale", "up"]
+        elif cli == "mullvad" and shutil.which("mullvad"):
+            cmd = ["mullvad", "connect"]
+        else:
+            append_job_log(job_id, f"ERROR: VPN CLI '{cli}' is not installed.")
+            finish_job(job_id, "error")
+            return
+        rc = run_cmd_streaming(job_id, cmd, timeout=45)
+        _invalidate_vpn_cache()
+        finish_job(job_id, "done" if rc == 0 else "error")
+        return
+    finish_job(job_id, "error")
+
+
+def execute_vpn_disconnect_job(job_id: str, cli: str = "") -> None:
+    if cli:
+        cmd_map = {"nordvpn": ["nordvpn", "disconnect"], "warp-cli": ["warp-cli", "disconnect"], "tailscale": ["tailscale", "down"], "mullvad": ["mullvad", "disconnect"]}
+        cmd = cmd_map.get(cli)
+        if not cmd or not shutil.which(cli):
+            finish_job(job_id, "error")
+            return
+        rc = run_cmd_streaming(job_id, cmd, timeout=30)
+        _invalidate_vpn_cache()
+        finish_job(job_id, "done" if rc == 0 else "error")
+        return
+    _stop_win_ovpn_proc()
+    for c in _detect_vpn_clis():
+        if c["connected"] and c["id"] in ("nordvpn", "warp-cli", "mullvad"):
+            run_cmd_streaming(job_id, [c["id"], "disconnect"], timeout=30)
+    _invalidate_vpn_cache()
+    append_job_log(job_id, "VPN disconnected.")
+    finish_job(job_id, "done")
+
+
+def import_vpn_profile(name: str, filename: str, content: str) -> tuple[bool, int, dict[str, Any]]:
+    if not content or len(content.encode("utf-8")) > 256 * 1024:
+        return False, 400, {"error": "Config file is empty or exceeds 256 KB."}
+    ext = Path(filename or "").suffix.lower()
+    if ext not in (".ovpn", ".conf"):
+        return False, 400, {"error": "Only .ovpn and .conf files are supported."}
+    cleaned = _sanitize_ovpn(content) if ext == ".ovpn" else content.replace("\r\n", "\n")
+    slug = _safe_vpn_slug(name or Path(filename).stem)
+    VPN_DIR.mkdir(parents=True, exist_ok=True)
+    dst = VPN_DIR / f"{slug}{ext}"
+    dst.write_text(cleaned, encoding="utf-8")
+    return True, 200, {"ok": True, "name": slug, "type": "openvpn" if ext == ".ovpn" else "wireguard", "message": f"Saved {slug}{ext}."}
+
+
+def delete_vpn_profile(profile_uuid: str) -> tuple[bool, int, dict[str, Any]]:
+    fp = (VPN_DIR / Path(profile_uuid).name).resolve()
+    if not fp.is_file() or VPN_DIR.resolve() not in fp.parents:
+        return False, 404, {"error": "VPN profile not found."}
+    fp.unlink(missing_ok=True)
+    return True, 200, {"ok": True, "message": f"Removed {fp.stem}."}
 
 
 def _get_hardware_specs_uncached() -> dict[str, Any]:
@@ -4246,6 +4670,11 @@ class BonjohrWinHandler(BaseHTTPRequestHandler):
             self.send_json({"consent": cfg.get("telemetry_consent")})
         elif path == "/api/network/dns-status":
             self.send_json(get_dns_status())
+        elif path == "/api/vpn/status":
+            self.send_json(get_vpn_status())
+        elif path == "/api/vpn/vpngate":
+            qs = urllib.parse.parse_qs(parsed.query)
+            self.send_json(get_vpngate_servers(refresh=qs.get("refresh", ["0"])[0] == "1"))
         elif path == "/api/network/ports":
             self.send_json({"items": get_active_ports()})
         elif path == "/api/hardware/specs":
@@ -4508,6 +4937,34 @@ class BonjohrWinHandler(BaseHTTPRequestHandler):
             job_id = create_job("Optimize Internet", "ipconfig /flushdns + latency check")
             threading.Thread(target=execute_optimize_internet_job, args=(job_id,), daemon=True).start()
             self.send_json({"job_id": job_id})
+        elif path == "/api/vpn/vpngate/connect":
+            server_id = str(body.get("id", "")).strip()
+            if not re.fullmatch(r"[a-f0-9]{12}", server_id):
+                self.send_json({"error": "Invalid server ID."}, status=400)
+                return
+            job_id = create_job("Connect Free VPN (VPNGate)", f"openvpn ({server_id})")
+            threading.Thread(target=execute_vpngate_connect_job, args=(job_id, server_id), daemon=True).start()
+            self.send_json({"job_id": job_id})
+        elif path == "/api/vpn/connect":
+            mode = str(body.get("mode", "")).strip()
+            job_id = create_job("Connect VPN", f"connect {mode}")
+            threading.Thread(
+                target=execute_vpn_connect_job,
+                args=(job_id, mode, str(body.get("uuid", "")), str(body.get("cli", "")), str(body.get("country", "")), str(body.get("username", "")), str(body.get("password", ""))),
+                daemon=True,
+            ).start()
+            self.send_json({"job_id": job_id})
+        elif path == "/api/vpn/disconnect":
+            cli = str(body.get("cli", "")).strip()
+            job_id = create_job("Disconnect VPN", f"disconnect {cli or 'active VPN'}")
+            threading.Thread(target=execute_vpn_disconnect_job, args=(job_id, cli), daemon=True).start()
+            self.send_json({"job_id": job_id})
+        elif path == "/api/vpn/import":
+            ok, code, payload = import_vpn_profile(str(body.get("name", "")), str(body.get("filename", "")), str(body.get("content", "")))
+            self.send_json(payload, status=code)
+        elif path == "/api/vpn/profile/delete":
+            ok, code, payload = delete_vpn_profile(str(body.get("uuid", "")).strip())
+            self.send_json(payload, status=code)
         elif path == "/api/storage/analyze":
             self.send_json(analyze_storage(str(body.get("path", ""))))
         elif path == "/api/storage/open":

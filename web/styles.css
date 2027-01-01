@@ -290,7 +290,7 @@ body[data-meter="gauge"] .stat-card .stat-head-row { justify-content: space-betw
 /* Task Manager */
 .head-with-tabs { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .mini-tabs .tab { padding: 4px 10px; font-size: 11.5px; }
-.tm-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.tm-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .tm-summary .tm-stat { display: flex; flex-direction: column; gap: 4px; padding: 14px 16px; min-width: 0; }
 .tm-summary .tm-stat strong { font-size: 22px; font-weight: 800; color: #f8fafc; font-variant-numeric: tabular-nums; }
 .tm-table-wrap { max-height: calc(100vh - 300px); overflow-y: auto; }
@@ -842,3 +842,14 @@ code { font-family: var(--mono); background: rgba(255,255,255,0.06); padding: 1p
   .console-drawer { left: 0; }
   .quick-grid, .kv-grid { grid-template-columns: 1fr; }
 }
+
+/* VPN Manager */
+.vpn-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+.vpn-select { min-width: 170px; cursor: pointer; }
+.vpn-table-wrap { max-height: 290px; overflow-y: auto; }
+.vpn-table-wrap thead th { position: sticky; top: 0; background: #0d1526; z-index: 2; }
+.vpn-cli-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
+.vpn-cli-card { display: flex; flex-direction: column; gap: 8px; background: rgba(9, 14, 26, 0.55); border: 1px solid var(--border); border-radius: 12px; padding: 13px 14px; }
+.vpn-cli-card strong { font-size: 13.5px; color: #f8fafc; }
+.vpn-cli-card .muted { font-size: 12px; }
+#vpnStatusChip.vpn-on { color: #34d399; border-color: rgba(16, 185, 129, 0.45); background: rgba(16, 185, 129, 0.14); }

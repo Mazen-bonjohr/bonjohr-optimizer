@@ -4,7 +4,8 @@ const TOKEN = params.get("token") || "";
 const VIEW_META = {
   overview: ["Overview", "Live Bazzite performance & health telemetry"],
   taskmanager: ["Task Manager", "See which apps are using CPU, RAM, GPU & VRAM right now"],
-  boost: ["Boost & RAM", "Real Linux memory management, DNS cache & SSD TRIM"],
+  boost: ["Boost & RAM", "Game Mode boost, live memory breakdown, cache trim & SSD TRIM"],
+  network: ["Network & VPN", "DNS switcher, network repair, free VPNGate servers & VPN profiles"],
   storage: ["Storage & Tools", "Temp cleanup, Downloads, duplicates & orphaned app leftovers"],
   apps: ["App Manager", "Uninstall apps, remove bloatware, update packages & install runtimes"],
   updates: ["App Manager", "Uninstall apps, remove bloatware, update packages & install runtimes"],
@@ -411,7 +412,11 @@ function switchView(view) {
   }
   if (view === "boost") {
     loadGameModeApps();
+  }
+  if (view === "network") {
     loadDnsStatus();
+    loadVpnStatus();
+    if (!_vpnGateLoaded) loadVpnGateServers(false);
   }
   if (view === "apps") {
     const activeSec = document.querySelector("#appSectionTabs .tab.active")?.dataset.appSection || "remove";
@@ -499,17 +504,22 @@ function renderStats(s) {
   pushSpark("sparkRam", "ram", m.used_pct);
   document.getElementById("metaRam").textContent = `${fmtBytes(m.used)} / ${fmtBytes(m.total)}`;
 
-  // Boost view stack
-  document.getElementById("ramTotalChip").textContent = `${fmtBytes(m.total)} Total`;
-  const cacheTotal = m.cached + m.buffers;
-  const usedOnlyPct = m.total ? (Math.max(0, m.used) / m.total) * 100 : 0;
-  const cachePct = m.total ? Math.min(100 - usedOnlyPct, (cacheTotal / m.total) * 100) : 0;
+  // Boost view stack: used + cacheTotal + freeBytes === total, and cacheTotal + freeBytes === avail
+  const total = Math.max(0, m.total || 0);
+  const used = Math.max(0, Math.min(total, m.used || 0));
+  const avail = Math.max(0, Math.min(total - used, m.available || 0));
+  const cacheTotal = Math.max(0, Math.min(avail, (m.cached || 0) + (m.buffers || 0)));
+  const freeBytes = Math.max(0, total - used - cacheTotal);
+  const usedOnlyPct = total ? (used / total) * 100 : 0;
+  const cachePct = total ? (cacheTotal / total) * 100 : 0;
+  const freePct = Math.max(0, 100 - usedOnlyPct - cachePct);
+  document.getElementById("ramTotalChip").textContent = `${fmtBytes(avail)} Available · ${fmtBytes(total)} Total`;
   document.getElementById("segUsed").style.width = `${usedOnlyPct.toFixed(1)}%`;
   document.getElementById("segCache").style.width = `${cachePct.toFixed(1)}%`;
-  document.getElementById("segFree").style.width = `${Math.max(0, 100 - usedOnlyPct - cachePct).toFixed(1)}%`;
-  document.getElementById("memUsedLbl").textContent = fmtBytes(m.used);
+  document.getElementById("segFree").style.width = `${freePct.toFixed(1)}%`;
+  document.getElementById("memUsedLbl").textContent = fmtBytes(used);
   document.getElementById("memCacheLbl").textContent = fmtBytes(cacheTotal);
-  document.getElementById("memAvailLbl").textContent = fmtBytes(m.available);
+  document.getElementById("memFreeLbl").textContent = fmtBytes(freeBytes);
   document.getElementById("memSwapLbl").textContent = `${fmtBytes(m.swap_used)} / ${fmtBytes(m.swap_total)}`;
 
   if (s.cpu) {
@@ -1174,10 +1184,10 @@ function renderHealthScore(s) {
   // 2. DNS / Internet (-10)
   if (_hsDnsPreset) {
     if (_hsDnsPreset !== "auto") {
-      chips.push({ t: _hsDnsLabel ? `DNS: ${_hsDnsLabel} ✓` : "DNS Optimized ✓", c: "emerald-chip", nav: "boost" });
+      chips.push({ t: _hsDnsLabel ? `DNS: ${_hsDnsLabel} ✓` : "DNS Optimized ✓", c: "emerald-chip", nav: "network" });
     } else {
       score -= 10;
-      chips.push({ t: "Default DNS", c: "", nav: "boost" });
+      chips.push({ t: "Default DNS", c: "", nav: "network" });
     }
   }
 
@@ -1465,11 +1475,10 @@ async function loadTaskManager() {
 
 function renderTaskManager() {
   const sum = tmData.summary || {};
-  const isGrouped = tmFilter === "apps" || tmFilter === "gpu";
+  const isGrouped = tmFilter === "apps";
   const lbl = document.getElementById("tmTotalLabel");
   if (lbl) lbl.textContent = isGrouped ? "Running Apps" : "Total Processes";
   document.getElementById("tmTotalProcs").textContent = isGrouped ? (sum.total_apps ?? "—") : (sum.total_procs ?? "—");
-  document.getElementById("tmGpuProcs").textContent = sum.gpu_apps ?? sum.gpu_procs ?? "—";
   document.getElementById("tmGpuUtil").textContent = `${sum.gpu_util_pct ?? 0}%`;
   document.getElementById("tmVram").textContent = `${sum.gpu_vram_used_mb ?? 0} / ${sum.gpu_vram_total_mb ?? 0} MB`;
 
@@ -1484,9 +1493,6 @@ function renderTaskManager() {
 
   const q = document.getElementById("tmSearch").value.trim().toLowerCase();
   let rows = (isGrouped ? (tmData.apps || []) : (tmData.processes || [])).slice();
-  if (tmFilter === "gpu") {
-    rows = rows.filter((p) => p.gpu_pct > 0 || p.vram_mb > 0);
-  }
   if (q) {
     rows = rows.filter((p) => String(p.name).toLowerCase().includes(q) || (!isGrouped && String(p.pid).includes(q)));
   }
@@ -2642,7 +2648,7 @@ function applyPlatformMeta(meta) {
   VIEW_META.startup[1] = meta.startup_sub || VIEW_META.startup[1];
   const sub = document.querySelector(".brand-sub");
   if (sub) {
-    const ver = document.getElementById("brandVersion")?.textContent || "1.8.8";
+    const ver = document.getElementById("brandVersion")?.textContent || "1.8.9";
     sub.innerHTML = `${escapeHtml(meta.brand_sub || "Windows Optimizer")} · <span id="brandVersion">${escapeHtml(ver)}</span>`;
   }
   const autostartStrong = document.querySelector("#setAutostart")?.closest(".setting-row")?.querySelector("strong");
@@ -2797,7 +2803,7 @@ async function loadAppSettings() {
         }
       }
     }
-    const verLabel = s.app_version_label || "1.8.8";
+    const verLabel = s.app_version_label || "1.8.9";
     const withV = (v) => (v && !/^[vV]/.test(v) ? `V${v}` : v);
     document.getElementById("brandVersion").textContent = verLabel;
     document.getElementById("appVersionBadge").textContent = withV(verLabel);
@@ -3198,8 +3204,306 @@ async function loadDnsStatus() {
     _hsDnsPreset = String(d.preset || "auto").toLowerCase();
     _hsDnsLabel = dnsNames[_hsDnsPreset] || "";
     if (lastStats) renderHealthScore(lastStats);
-  } catch {}
+  } catch {
+    const chip = document.getElementById("dnsConnChip");
+    if (chip) chip.textContent = "DNS: Unavailable";
+  }
 }
+
+// VPN & Country Switcher
+let _vpnGateServers = [];
+let _vpnGateLoaded = false;
+
+async function loadVpnStatus() {
+  const chip = document.getElementById("vpnStatusChip");
+  const btnDis = document.getElementById("btnVpnDisconnect");
+  try {
+    const s = await api("/api/vpn/status");
+    const ipPart = s.public_ip ? `${s.public_ip}${s.country_code ? ` · ${s.country_code}` : ""}` : "";
+    if (chip) {
+      if (s.connected) {
+        chip.textContent = `VPN On: ${s.active_name}${ipPart ? ` (${ipPart})` : ""}`;
+        chip.classList.add("vpn-on");
+      } else {
+        chip.textContent = `VPN Off${ipPart ? ` · ${ipPart}` : ""}`;
+        chip.classList.remove("vpn-on");
+      }
+    }
+    if (btnDis) btnDis.classList.toggle("hidden", !s.connected);
+    renderVpnProfiles(s.profiles || []);
+    renderVpnClis(s.clis || []);
+  } catch {
+    if (chip) {
+      chip.textContent = "VPN: Unavailable";
+      chip.classList.remove("vpn-on");
+    }
+  }
+}
+
+function renderVpnProfiles(profiles) {
+  const body = document.getElementById("vpnProfilesBody");
+  if (!body) return;
+  if (!profiles.length) {
+    body.innerHTML = `<tr><td colspan="4" class="muted">No saved VPN profiles yet. Import a .ovpn or WireGuard .conf file (e.g. from Proton VPN Free, NordVPN, or Mullvad).</td></tr>`;
+    return;
+  }
+  body.innerHTML = profiles
+    .map((p) => {
+      const badge = p.active
+        ? `<span class="chip" style="color:#34d399;border-color:rgba(16,185,129,.4)">Connected</span>`
+        : `<span class="muted">Off</span>`;
+      const action = p.active
+        ? `<button class="btn-danger btn-xs" data-vpn-disconnect-cli="">Disconnect</button>`
+        : `<button class="btn-primary btn-xs" data-vpn-nm-connect="${escapeHtml(p.uuid)}" data-vpn-nm-name="${escapeHtml(p.name)}" data-vpn-nm-auth="${p.needs_auth ? "1" : "0"}">Connect</button> <button class="btn-ghost-sm" data-vpn-nm-delete="${escapeHtml(p.uuid)}" data-vpn-nm-name="${escapeHtml(p.name)}">Delete</button>`;
+      return `<tr>
+        <td><strong>${escapeHtml(p.name)}</strong></td>
+        <td class="mono">${escapeHtml(p.type)}</td>
+        <td>${badge}</td>
+        <td style="text-align:right">${action}</td>
+      </tr>`;
+    })
+    .join("");
+}
+
+function renderVpnClis(clis) {
+  const wrap = document.getElementById("vpnCliList");
+  if (!wrap) return;
+  if (!clis.length) {
+    wrap.innerHTML = `<div class="muted">No VPN apps detected (checked: NordVPN, Cloudflare WARP, Tailscale, Mullvad). You can still use Free Servers or import a .ovpn/.conf file.</div>`;
+    return;
+  }
+  wrap.innerHTML = clis
+    .map((c) => {
+      const countryInput = c.supports_country && !c.connected
+        ? `<input type="text" class="search-input" data-vpn-cli-country="${escapeHtml(c.id)}" placeholder="Country (optional, e.g. Germany)" />`
+        : "";
+      const btn = c.connected
+        ? `<button class="btn-danger btn-xs" data-vpn-disconnect-cli="${escapeHtml(c.id)}">Disconnect</button>`
+        : `<button class="btn-primary btn-xs" data-vpn-cli-connect="${escapeHtml(c.id)}">Connect</button>`;
+      return `<div class="vpn-cli-card">
+        <div class="card-head compact" style="margin:0">
+          <strong>${escapeHtml(c.name)}</strong>
+          <span class="chip">${c.connected ? "Connected" : "Off"}</span>
+        </div>
+        <div class="muted">${escapeHtml(c.status || "Ready")}</div>
+        ${countryInput}
+        <div>${btn}</div>
+      </div>`;
+    })
+    .join("");
+}
+
+async function loadVpnGateServers(forceRefresh = false) {
+  const body = document.getElementById("vpnGateBody");
+  if (body && (forceRefresh || !_vpnGateLoaded)) {
+    body.innerHTML = `<tr><td colspan="6" class="muted">Loading free VPNGate servers…</td></tr>`;
+  }
+  try {
+    const res = await api(`/api/vpn/vpngate${forceRefresh ? "?refresh=1" : ""}`);
+    _vpnGateServers = res.servers || [];
+    _vpnGateLoaded = true;
+    const sel = document.getElementById("vpnCountryFilter");
+    if (sel) {
+      const prev = sel.value;
+      const countries = [...new Set(_vpnGateServers.map((s) => s.country))].sort((a, b) => a.localeCompare(b));
+      const hasUs = _vpnGateServers.some((s) => s.country_code === "US");
+      sel.innerHTML = `<option value="">All countries (${countries.length})</option>` +
+        countries.map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join("") +
+        (hasUs ? "" : `<option value="__US_MISSING__">United States (offline right now)</option>`);
+      if (countries.includes(prev) || (!hasUs && prev === "__US_MISSING__")) sel.value = prev;
+    }
+    if (res.error && !_vpnGateServers.length) {
+      if (body) body.innerHTML = `<tr><td colspan="6" class="muted">${escapeHtml(res.error)}</td></tr>`;
+      return;
+    }
+    renderVpnGateServers();
+  } catch (err) {
+    if (body) body.innerHTML = `<tr><td colspan="6" class="muted">Failed to load VPNGate servers: ${escapeHtml(err.message)}</td></tr>`;
+  }
+}
+
+function renderVpnGateServers() {
+  const body = document.getElementById("vpnGateBody");
+  if (!body) return;
+  const filter = document.getElementById("vpnCountryFilter")?.value || "";
+  if (filter === "__US_MISSING__") {
+    body.innerHTML = `<tr><td colspan="6" class="muted">No US servers are currently online on VPNGate (volunteer servers change frequently). For a reliable free US server, grab a free US WireGuard (<code>.conf</code>) or OpenVPN (<code>.ovpn</code>) config from <strong>account.protonvpn.com</strong> and click <strong>Import .ovpn / .conf</strong> above.</td></tr>`;
+    return;
+  }
+  const rows = filter ? _vpnGateServers.filter((s) => s.country === filter) : _vpnGateServers;
+  if (!rows.length) {
+    body.innerHTML = `<tr><td colspan="6" class="muted">No servers found. Try reloading the list.</td></tr>`;
+    return;
+  }
+  body.innerHTML = rows
+    .map((s) => `<tr>
+      <td><strong>${escapeHtml(s.country)}</strong> <span class="muted">${escapeHtml(s.country_code)}</span></td>
+      <td class="mono">${escapeHtml(s.ip)}</td>
+      <td class="mono">${s.speed_mbps ? `${s.speed_mbps} Mbps` : "—"}</td>
+      <td class="mono">${s.ping_ms !== null && s.ping_ms !== undefined ? `${s.ping_ms} ms` : "—"}</td>
+      <td class="mono">${s.sessions}</td>
+      <td style="text-align:right"><button class="btn-primary btn-xs" data-vpngate-connect="${escapeHtml(s.id)}">Connect</button></td>
+    </tr>`)
+    .join("");
+}
+
+document.getElementById("vpnTabs")?.addEventListener("click", (e) => {
+  const tab = e.target.closest("[data-vpn-tab]");
+  if (!tab) return;
+  const t = tab.dataset.vpnTab;
+  document.querySelectorAll("#vpnTabs .tab").forEach((b) => b.classList.toggle("active", b === tab));
+  document.getElementById("vpnPaneFree")?.classList.toggle("hidden", t !== "free");
+  document.getElementById("vpnPaneProfiles")?.classList.toggle("hidden", t !== "profiles");
+  document.getElementById("vpnPaneApps")?.classList.toggle("hidden", t !== "apps");
+  document.getElementById("vpnFreeFilters")?.classList.toggle("hidden", t !== "free");
+  if (t === "free" && !_vpnGateLoaded) loadVpnGateServers(false);
+});
+
+document.getElementById("vpnCountryFilter")?.addEventListener("change", renderVpnGateServers);
+document.getElementById("btnVpnGateReload")?.addEventListener("click", () => loadVpnGateServers(true));
+document.getElementById("btnVpnRefresh")?.addEventListener("click", () => {
+  loadVpnStatus();
+  if (_vpnGateLoaded) loadVpnGateServers(false);
+});
+document.getElementById("btnVpnDisconnect")?.addEventListener("click", async () => {
+  try {
+    const res = await api("/api/vpn/disconnect", { method: "POST", body: "{}" });
+    pollJob(res.job_id, () => { loadVpnStatus(); loadDnsStatus(); });
+  } catch (err) { toast(err.message, "err"); }
+});
+
+document.getElementById("btnVpnImport")?.addEventListener("click", () => {
+  document.getElementById("vpnFileInput")?.click();
+});
+document.getElementById("vpnFileInput")?.addEventListener("change", async (e) => {
+  const file = e.target.files?.[0];
+  e.target.value = "";
+  if (!file) return;
+  if (file.size > 256 * 1024) {
+    toast("Config file is too large (max 256 KB).", "err");
+    return;
+  }
+  try {
+    const content = await file.text();
+    const res = await api("/api/vpn/import", {
+      method: "POST",
+      body: JSON.stringify({ name: file.name.replace(/\.(ovpn|conf)$/i, ""), filename: file.name, content }),
+    });
+    toast(res.message || "VPN profile imported.", "ok");
+    loadVpnStatus();
+    document.querySelector('#vpnTabs [data-vpn-tab="profiles"]')?.click();
+  } catch (err) {
+    toast(err.message, "err");
+  }
+});
+
+let _vpnPendingAuthUuid = "";
+
+function openVpnAuthModal(uuid, name) {
+  _vpnPendingAuthUuid = uuid;
+  const nameEl = document.getElementById("vpnAuthProfileName");
+  const userEl = document.getElementById("vpnAuthUser");
+  const passEl = document.getElementById("vpnAuthPass");
+  if (nameEl) nameEl.textContent = name || "VPN";
+  if (userEl) userEl.value = "";
+  if (passEl) passEl.value = "";
+  document.getElementById("vpnAuthModal")?.classList.remove("hidden");
+  userEl?.focus();
+}
+
+function closeVpnAuthModal() {
+  _vpnPendingAuthUuid = "";
+  const userEl = document.getElementById("vpnAuthUser");
+  const passEl = document.getElementById("vpnAuthPass");
+  if (userEl) userEl.value = "";
+  if (passEl) passEl.value = "";
+  document.getElementById("vpnAuthModal")?.classList.add("hidden");
+}
+
+document.getElementById("vpnAuthClose")?.addEventListener("click", closeVpnAuthModal);
+document.getElementById("vpnAuthCancel")?.addEventListener("click", closeVpnAuthModal);
+document.getElementById("vpnAuthPass")?.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") document.getElementById("vpnAuthSubmit")?.click();
+});
+document.getElementById("vpnAuthSubmit")?.addEventListener("click", async () => {
+  const uuid = _vpnPendingAuthUuid;
+  const username = document.getElementById("vpnAuthUser")?.value.trim() || "";
+  const password = document.getElementById("vpnAuthPass")?.value || "";
+  if (!uuid) return;
+  if (!username || !password) {
+    toast("Enter both OpenVPN username and password.", "err");
+    return;
+  }
+  closeVpnAuthModal();
+  try {
+    const res = await api("/api/vpn/connect", {
+      method: "POST",
+      body: JSON.stringify({ mode: "nm", uuid, username, password }),
+    });
+    pollJob(res.job_id, () => { loadVpnStatus(); loadDnsStatus(); });
+  } catch (err) {
+    toast(err.message, "err");
+  }
+});
+
+document.getElementById("vpnCard")?.addEventListener("click", async (e) => {
+  const vgBtn = e.target.closest("[data-vpngate-connect]");
+  if (vgBtn) {
+    try {
+      const res = await api("/api/vpn/vpngate/connect", { method: "POST", body: JSON.stringify({ id: vgBtn.dataset.vpngateConnect }) });
+      pollJob(res.job_id, () => { loadVpnStatus(); loadDnsStatus(); });
+    } catch (err) { toast(err.message, "err"); }
+    return;
+  }
+  const nmBtn = e.target.closest("[data-vpn-nm-connect]");
+  if (nmBtn) {
+    if (nmBtn.dataset.vpnNmAuth === "1") {
+      openVpnAuthModal(nmBtn.dataset.vpnNmConnect, nmBtn.dataset.vpnNmName);
+      return;
+    }
+    try {
+      const res = await api("/api/vpn/connect", { method: "POST", body: JSON.stringify({ mode: "nm", uuid: nmBtn.dataset.vpnNmConnect }) });
+      pollJob(res.job_id, () => { loadVpnStatus(); loadDnsStatus(); });
+    } catch (err) { toast(err.message, "err"); }
+    return;
+  }
+  const delBtn = e.target.closest("[data-vpn-nm-delete]");
+  if (delBtn) {
+    const name = delBtn.dataset.vpnNmName || "profile";
+    const uuid = delBtn.dataset.vpnNmDelete;
+    openConfirm({
+      title: `Delete VPN profile "${name}"?`,
+      desc: "Removes this saved VPN connection from NetworkManager.",
+      cmd: `nmcli con delete uuid ${uuid}`,
+      confirmLabel: "Delete",
+      onConfirm: async () => {
+        const res = await api("/api/vpn/profile/delete", { method: "POST", body: JSON.stringify({ uuid }) });
+        toast(res.message || "Profile deleted.", "ok");
+        loadVpnStatus();
+      },
+    });
+    return;
+  }
+  const cliBtn = e.target.closest("[data-vpn-cli-connect]");
+  if (cliBtn) {
+    const cli = cliBtn.dataset.vpnCliConnect;
+    const countryInput = document.querySelector(`[data-vpn-cli-country="${cli}"]`);
+    const country = countryInput ? countryInput.value.trim() : "";
+    try {
+      const res = await api("/api/vpn/connect", { method: "POST", body: JSON.stringify({ mode: "cli", cli, country }) });
+      pollJob(res.job_id, () => { loadVpnStatus(); loadDnsStatus(); });
+    } catch (err) { toast(err.message, "err"); }
+    return;
+  }
+  const disBtn = e.target.closest("[data-vpn-disconnect-cli]");
+  if (disBtn) {
+    const cli = disBtn.dataset.vpnDisconnectCli || "";
+    try {
+      const res = await api("/api/vpn/disconnect", { method: "POST", body: JSON.stringify({ cli }) });
+      pollJob(res.job_id, () => { loadVpnStatus(); loadDnsStatus(); });
+    } catch (err) { toast(err.message, "err"); }
+  }
+});
 
 async function loadDiskHealth() {
   const grid = document.getElementById("diskHealthGrid");

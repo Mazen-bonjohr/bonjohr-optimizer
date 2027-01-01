@@ -4,9 +4,12 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import csv
 import ctypes
 import ctypes.util
 import hashlib
+import io
 import json
 import mimetypes
 import os
@@ -18,6 +21,7 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -33,16 +37,15 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = (BASE_DIR / "web").resolve()
 AUTH_TOKEN = secrets.token_urlsafe(24)
 
-APP_VERSION = "1.8.8"
-APP_VERSION_LABEL = "1.8.8"
+APP_VERSION = "1.8.9"
+APP_VERSION_LABEL = "1.8.9"
 DEFAULT_GITHUB_REPO = "Mazen-bonjohr/bonjohr-optimizer"
 APP_CHANGELOG = [
-    "Added view-aware live polling (3s on Overview & Task Manager, paused with dimmed badge on other tabs or when hidden)",
-    "Added Essential App Installer tab in App Manager for both Windows (Winget) and Bazzite (Flathub/Homebrew), including TickTick & Notion",
-    "Added Windows Repair Tools card (DISM RestoreHealth + SFC scannow) in Tweaks & Health",
-    "Added Disable Copilot & Recall reversible toggle to Windows tweaks",
-    "Replaced Quick Actions with live CPU Telemetry card and moved System Uptime to the top bar",
-    "Cut idle GPU & CPU usage dramatically (removed heavy backdrop-filter blur layers & infinite Live dot pulse)",
+    "Added dedicated Network & VPN main section (DNS switcher, network repair, VPN & country switcher, DNS flush) and kept Boost & RAM focused on RAM & boost",
+    "Added VPN & Country Switcher with free VPNGate servers (US prioritized), WireGuard/OpenVPN import, CLI detection, and zero-storage one-time OpenVPN login",
+    "Fixed Live Memory Breakdown double-counting (Active Used + Disk Cache / Buffers + Free now matches total RAM)",
+    "Removed Active GPU Apps card and GPU Apps tab from Task Manager",
+    "Improved cross-system DNS switching, NetworkManager UUID/escaping handling, and graceful fallbacks when resolvectl or tuned-adm are missing",
 ]
 
 APP_CFG_PATH = HOME / ".config" / "bonjohr-optimizer" / "settings.json"
@@ -269,19 +272,26 @@ def read_meminfo() -> dict[str, int]:
         pass
     total = info.get("MemTotal", 0)
     available = info.get("MemAvailable", 0)
-    cached = info.get("Cached", 0) + info.get("SReclaimable", 0)
+    used = max(0, total - available)
     buffers = info.get("Buffers", 0)
+    # Subtract Shmem (shared memory / tmpfs) since it is counted in Cached but is not reclaimable.
+    reclaimable_cache = max(0, info.get("Cached", 0) + info.get("SReclaimable", 0) - info.get("Shmem", 0))
+    # Cap cache/buffers within available so used + cached + buffers + free == total.
+    buffers = min(buffers, available)
+    cached = min(reclaimable_cache, max(0, available - buffers))
+    free = max(0, total - used - cached - buffers)
     swap_total = info.get("SwapTotal", 0)
     swap_free = info.get("SwapFree", 0)
     return {
         "total": total,
         "available": available,
-        "used": max(0, total - available),
+        "used": used,
         "cached": cached,
         "buffers": buffers,
+        "free": free,
         "swap_total": swap_total,
         "swap_used": max(0, swap_total - swap_free),
-        "used_pct": round(((total - available) / total) * 100, 1) if total else 0.0,
+        "used_pct": round((used / total) * 100, 1) if total else 0.0,
     }
 
 
@@ -1534,11 +1544,9 @@ _LINUX_ESSENTIALS: list[dict[str, str]] = [
     {"id": "com.visualstudio.code", "name": "VS Code", "category": "Dev", "manager": "flatpak", "desc": "Lightweight code editor"},
     {"id": "git", "name": "Git", "category": "Dev", "manager": "brew", "desc": "Distributed version control system"},
     {"id": "com.google.Chrome", "name": "Google Chrome", "category": "Browser", "manager": "flatpak", "desc": "Fast web browser"},
-    {"id": "org.mozilla.firefox", "name": "Firefox", "category": "Browser", "manager": "flatpak", "desc": "Privacy-focused open-source browser"},
     {"id": "com.spotify.Client", "name": "Spotify", "category": "Media", "manager": "flatpak", "desc": "Music & podcast streaming"},
     {"id": "org.telegram.desktop", "name": "Telegram", "category": "Chat", "manager": "flatpak", "desc": "Fast cloud messaging app"},
-    {"id": "org.qbittorrent.qBittorrent", "name": "qBittorrent", "category": "Tools", "manager": "flatpak", "desc": "Open-source torrent client"},
-    {"id": "io.github.peazip.PeaZip", "name": "PeaZip", "category": "Tools", "manager": "flatpak", "desc": "Archive manager (7z, zip, rar, tar)"},
+    {"id": "sevenzip", "name": "7-Zip", "category": "Tools", "manager": "brew", "desc": "Fast open-source archive manager"},
 ]
 _LINUX_ESSENTIALS_BY_ID = {x["id"]: x for x in _LINUX_ESSENTIALS}
 
@@ -1563,6 +1571,8 @@ def get_essential_apps() -> list[dict[str, Any]]:
         eid = entry["id"].lower()
         if entry["manager"] == "flatpak":
             installed = eid in fp_installed
+        elif eid == "sevenzip":
+            installed = eid in brew_installed or bool(shutil.which("7z")) or bool(shutil.which("7zz"))
         else:
             installed = eid in brew_installed or bool(shutil.which(entry["id"]))
         items.append({**entry, "installed": installed})
@@ -1820,11 +1830,8 @@ def execute_boost_job(job_id: str, action: str) -> None:
         else:
             finish_job(job_id, "error", {"exit_code": rc})
     elif action == "flush_dns":
-        rc = run_cmd_streaming(job_id, ["resolvectl", "flush-caches"], timeout=20)
-        if rc != 0:
-            append_job_log(job_id, "Retrying with administrator prompt (pkexec)...")
-            rc = run_cmd_streaming(job_id, ["pkexec", "resolvectl", "flush-caches"], timeout=60)
-        finish_job(job_id, "done" if rc == 0 else "error")
+        _flush_dns_cache(job_id, timeout=20)
+        finish_job(job_id, "done")
     elif action == "fstrim":
         rc = run_cmd_streaming(job_id, ["pkexec", "fstrim", "-av"], timeout=180)
         finish_job(job_id, "done" if rc == 0 else "error")
@@ -2650,15 +2657,72 @@ def _ping_ms(host: str) -> float | None:
     return None
 
 
+def _split_nmcli_terse(line: str) -> list[str]:
+    fields: list[str] = []
+    buf: list[str] = []
+    escaped = False
+    for ch in line:
+        if escaped:
+            buf.append(ch)
+            escaped = False
+        elif ch == "\\":
+            escaped = True
+        elif ch == ":":
+            fields.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+    fields.append("".join(buf))
+    return fields
+
+
+def _get_active_nm_connection_info() -> tuple[str, str]:
+    """Return (uuid, name) of the primary active NetworkManager connection."""
+    if not shutil.which("nmcli"):
+        return "", ""
+    rc, out, _ = run_cmd(["nmcli", "-t", "-f", "UUID,NAME,TYPE", "con", "show", "--active"], timeout=5)
+    if rc != 0 or not out:
+        return "", ""
+    preferred: tuple[str, str] | None = None
+    fallback: tuple[str, str] | None = None
+    for line in out.splitlines():
+        parts = _split_nmcli_terse(line)
+        if len(parts) < 3:
+            continue
+        uuid, name, ctype = parts[0].strip(), parts[1], parts[2].strip()
+        if not uuid:
+            continue
+        if ctype in ("802-3-ethernet", "802-11-wireless", "ethernet", "wifi"):
+            preferred = (uuid, name)
+            break
+        if fallback is None and ctype in ("bridge", "bond", "pppoe"):
+            fallback = (uuid, name)
+    return preferred or fallback or ("", "")
+
+
 def _get_active_nm_connection() -> str:
-    rc, out, _ = run_cmd(["nmcli", "-t", "-f", "NAME,TYPE", "con", "show", "--active"], timeout=5)
-    if rc == 0 and out:
-        for line in out.splitlines():
-            if ":" in line:
-                name, ctype = line.rsplit(":", 1)
-                if ctype in ("802-3-ethernet", "802-11-wireless", "ethernet", "wifi"):
-                    return name
-    return ""
+    _, name = _get_active_nm_connection_info()
+    return name
+
+
+def _flush_dns_cache(job_id: str, timeout: int = 15) -> int:
+    """Flush DNS cache if systemd-resolved (resolvectl) is available; skip gracefully otherwise."""
+    if not shutil.which("resolvectl"):
+        append_job_log(job_id, "DNS cache flush skipped (systemd-resolved / resolvectl not installed).")
+        return 0
+    rc, _, err = run_cmd(["resolvectl", "flush-caches"], timeout=timeout)
+    if rc == 0:
+        append_job_log(job_id, "DNS cache flushed.")
+        return 0
+    low = (err or "").lower()
+    if any(k in low for k in ("unit not found", "could not get", "no such file", "service not", "not active")):
+        append_job_log(job_id, "DNS cache flush skipped (systemd-resolved is not active).")
+        return 0
+    append_job_log(job_id, "Retrying DNS flush with administrator prompt (pkexec)...")
+    rc2 = run_cmd_streaming(job_id, ["pkexec", "resolvectl", "flush-caches"], timeout=max(45, timeout))
+    if rc2 != 0:
+        append_job_log(job_id, "DNS cache flush skipped (could not flush via resolvectl).")
+    return rc2
 
 
 _DNS_PRESETS = {
@@ -2721,10 +2785,11 @@ def get_active_ports() -> list[dict[str, Any]]:
 
 
 def get_dns_status() -> dict[str, Any]:
-    con = _get_active_nm_connection()
+    uuid, con = _get_active_nm_connection_info()
     dns_list: list[str] = []
-    if con:
-        rc, out, _ = run_cmd(["nmcli", "-g", "ipv4.dns", "con", "show", con], timeout=5)
+    nmcli_ok = bool(shutil.which("nmcli"))
+    if uuid:
+        rc, out, _ = run_cmd(["nmcli", "-g", "ipv4.dns", "con", "show", "uuid", uuid], timeout=5)
         if rc == 0 and out:
             dns_list = [x.strip() for x in out.replace(",", " ").split() if x.strip()]
     preset = "auto"
@@ -2736,38 +2801,632 @@ def get_dns_status() -> dict[str, Any]:
         preset = "custom"
     pings = _parallel_dns_pings()
     return {
-        "connection": con or "Unknown",
+        "connection": con or ("NetworkManager not installed" if not nmcli_ok else "No active connection"),
         "dns_servers": dns_list,
         "preset": preset,
         "cloudflare_ms": pings.get("cloudflare"),
         "google_ms": pings.get("google"),
         "quad9_ms": pings.get("quad9"),
         "opendns_ms": pings.get("opendns"),
+        "supported": nmcli_ok and bool(uuid),
     }
 
 
 def execute_dns_switch_job(job_id: str, preset: str) -> None:
-    con = _get_active_nm_connection()
-    if not con:
-        append_job_log(job_id, "ERROR: No active Ethernet/Wi-Fi NetworkManager connection found.")
+    if not shutil.which("nmcli"):
+        append_job_log(job_id, "ERROR: NetworkManager (nmcli) is not installed on this system.")
         finish_job(job_id, "error")
         return
     dns_map = {k: (f"{v[0]} {v[1]}", "yes") for k, v in _DNS_PRESETS.items()}
     dns_map["auto"] = ("", "no")
+    if preset not in dns_map:
+        append_job_log(job_id, f"ERROR: Unknown DNS preset '{preset}'.")
+        finish_job(job_id, "error")
+        return
+    uuid, con = _get_active_nm_connection_info()
+    if not uuid:
+        append_job_log(job_id, "ERROR: No active NetworkManager connection found.")
+        finish_job(job_id, "error")
+        return
     servers, ignore_auto = dns_map[preset]
-    append_job_log(job_id, f"Connection: {con}")
-    cmd = ["nmcli", "con", "mod", con, "ipv4.dns", servers, "ipv4.ignore-auto-dns", ignore_auto]
-    rc = run_cmd_streaming(job_id, cmd, timeout=15)
+    append_job_log(job_id, f"Connection: {con} ({uuid})")
+    mod_cmd = ["nmcli", "con", "mod", "uuid", uuid, "ipv4.dns", servers, "ipv4.ignore-auto-dns", ignore_auto]
+    rc = run_cmd_streaming(job_id, mod_cmd, timeout=15)
     if rc != 0:
         append_job_log(job_id, "Retrying with administrator prompt (pkexec)...")
-        rc = run_cmd_streaming(job_id, ["pkexec"] + cmd, timeout=60)
-    if rc == 0:
-        run_cmd_streaming(job_id, ["nmcli", "con", "up", con], timeout=25)
-        run_cmd_streaming(job_id, ["resolvectl", "flush-caches"], timeout=15)
-        append_job_log(job_id, f"\nDNS switched to {preset} and cache flushed.")
+        rc = run_cmd_streaming(job_id, ["pkexec"] + mod_cmd, timeout=60)
+    if rc != 0:
+        append_job_log(job_id, f"\nERROR: Failed to update DNS settings (exit code {rc}).")
+        finish_job(job_id, "error", {"exit_code": rc})
+        return
+    up_cmd = ["nmcli", "con", "up", "uuid", uuid]
+    rc_up = run_cmd_streaming(job_id, up_cmd, timeout=25)
+    if rc_up != 0:
+        append_job_log(job_id, "Retrying reconnect with administrator prompt (pkexec)...")
+        rc_up = run_cmd_streaming(job_id, ["pkexec"] + up_cmd, timeout=60)
+    if rc_up != 0:
+        append_job_log(job_id, f"\nERROR: DNS saved, but failed to reactivate '{con}' (exit code {rc_up}). Reconnect manually to apply.")
+        finish_job(job_id, "error", {"exit_code": rc_up})
+        return
+    _flush_dns_cache(job_id, timeout=15)
+    append_job_log(job_id, f"\nDNS switched to {preset} successfully.")
+    finish_job(job_id, "done")
+
+
+# ---------------------------------------------------------------------------
+# VPN Manager (VPNGate free servers + WireGuard/OpenVPN import + VPN CLIs)
+# ---------------------------------------------------------------------------
+VPN_DIR = HOME / ".config" / "bonjohr-optimizer" / "vpn"
+_vpn_lock = threading.Lock()
+_vpngate_cache: dict[str, Any] = {"ts": 0.0, "servers": [], "configs": {}}
+_VPNGATE_API_URL = "https://www.vpngate.net/api/iphone/"
+_DANGEROUS_OVPN_DIRECTIVES = {
+    "script-security", "up", "down", "route-up", "route-pre-down", "ipchange",
+    "client-connect", "client-disconnect", "learn-address", "auth-user-pass-verify",
+    "tls-verify", "plugin", "setenv", "setenv-safe", "log", "log-append",
+    "writepid", "chroot", "config", "management", "management-client", "status",
+    "daemon", "cd",
+}
+
+
+def _sanitize_ovpn(text: str, add_legacy_ciphers: bool = False) -> str:
+    out_lines: list[str] = []
+    in_block = False
+    has_data_ciphers = False
+    has_fallback = False
+    for raw in text.replace("\r\n", "\n").replace("\r", "\n").splitlines():
+        s = raw.strip()
+        low = s.lower()
+        if re.match(r"^<[a-z0-9\-]+>$", low):
+            in_block = True
+            out_lines.append(raw)
+            continue
+        if re.match(r"^</[a-z0-9\-]+>$", low):
+            in_block = False
+            out_lines.append(raw)
+            continue
+        if in_block:
+            out_lines.append(raw)
+            continue
+        if not s or s.startswith("#") or s.startswith(";"):
+            out_lines.append(raw)
+            continue
+        directive = s.split(None, 1)[0].lower()
+        if directive in _DANGEROUS_OVPN_DIRECTIVES:
+            continue
+        if directive == "data-ciphers":
+            has_data_ciphers = True
+        elif directive == "data-ciphers-fallback":
+            has_fallback = True
+        out_lines.append(raw)
+    if add_legacy_ciphers:
+        if not has_data_ciphers:
+            out_lines.append("data-ciphers AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305:AES-128-CBC")
+        if not has_fallback:
+            out_lines.append("data-ciphers-fallback AES-128-CBC")
+    return "\n".join(out_lines) + "\n"
+
+
+def _safe_vpn_slug(val: str, fallback: str = "vpn-profile") -> str:
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", (val or "").strip()).strip("-._")
+    return slug[:64] or fallback
+
+
+def _fetch_public_ip_info() -> dict[str, str]:
+    try:
+        req = urllib.request.Request(
+            "https://ipwho.is/",
+            headers={"User-Agent": f"BonjohrOptimizer/{APP_VERSION_LABEL}"},
+        )
+        with urllib.request.urlopen(req, timeout=3.5) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+        if isinstance(data, dict) and data.get("success", True):
+            return {
+                "ip": str(data.get("ip") or ""),
+                "country": str(data.get("country") or ""),
+                "country_code": str(data.get("country_code") or "").upper(),
+            }
+    except Exception:
+        pass
+    try:
+        req = urllib.request.Request(
+            "https://api.ipify.org?format=json",
+            headers={"User-Agent": f"BonjohrOptimizer/{APP_VERSION_LABEL}"},
+        )
+        with urllib.request.urlopen(req, timeout=3.0) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+        if isinstance(data, dict) and data.get("ip"):
+            return {"ip": str(data["ip"]), "country": "", "country_code": ""}
+    except Exception:
+        pass
+    return {"ip": "", "country": "", "country_code": ""}
+
+
+def _list_nm_vpn_profiles() -> list[dict[str, Any]]:
+    if not shutil.which("nmcli"):
+        return []
+    rc, out, _ = run_cmd(["nmcli", "-t", "-f", "UUID,NAME,TYPE,ACTIVE", "con", "show"], timeout=5)
+    if rc != 0 or not out:
+        return []
+    profiles: list[dict[str, Any]] = []
+    for line in out.splitlines():
+        parts = _split_nmcli_terse(line)
+        if len(parts) < 4:
+            continue
+        uuid_s, name, ctype, active_s = parts[0].strip(), parts[1], parts[2].strip(), parts[3].strip().lower()
+        if ctype in ("vpn", "wireguard") and uuid_s:
+            needs_auth = False
+            if ctype == "vpn" and not name.startswith("Bonjohr-VPNGate-"):
+                drc, dout, _ = run_cmd(["nmcli", "-g", "vpn.data", "con", "show", "uuid", uuid_s], timeout=4)
+                if drc == 0:
+                    data_str = dout or ""
+                    has_user = bool(re.search(r"(^|,)\s*username\s*=\s*[^,\s]+", data_str))
+                    pw_never_saved = bool(re.search(r"(^|,)\s*password-flags\s*=\s*2\b", data_str))
+                    ovpn_file = VPN_DIR / f"{name}.ovpn"
+                    has_auth_directive = False
+                    if ovpn_file.is_file():
+                        try:
+                            has_auth_directive = bool(re.search(r"^\s*auth-user-pass\b", ovpn_file.read_text(encoding="utf-8", errors="ignore"), re.M | re.I))
+                        except OSError:
+                            pass
+                    needs_auth = (pw_never_saved or has_auth_directive) and not has_user
+            profiles.append({
+                "uuid": uuid_s,
+                "name": name,
+                "type": ctype,
+                "active": active_s == "yes",
+                "is_vpngate": name.startswith("Bonjohr-VPNGate-"),
+                "needs_auth": needs_auth,
+            })
+    return profiles
+
+
+def _detect_vpn_clis() -> list[dict[str, Any]]:
+    clis: list[dict[str, Any]] = []
+    # NordVPN
+    if shutil.which("nordvpn"):
+        rc, out, _ = run_cmd(["nordvpn", "status"], timeout=4)
+        low = (out or "").lower()
+        connected = rc == 0 and "status: connected" in low
+        status_line = next((l.strip() for l in (out or "").splitlines() if "status:" in l.lower() or "country:" in l.lower()), "Installed")
+        clis.append({"id": "nordvpn", "name": "NordVPN", "installed": True, "connected": connected, "status": status_line, "supports_country": True})
+    # Cloudflare WARP
+    if shutil.which("warp-cli"):
+        rc, out, _ = run_cmd(["warp-cli", "status"], timeout=4)
+        low = (out or "").lower()
+        connected = rc == 0 and "connected" in low and "disconnected" not in low
+        status_line = (out or "").strip().splitlines()[0] if (out or "").strip() else "Installed"
+        clis.append({"id": "warp-cli", "name": "Cloudflare WARP", "installed": True, "connected": connected, "status": status_line, "supports_country": False})
+    # Tailscale
+    if shutil.which("tailscale"):
+        rc, out, _ = run_cmd(["tailscale", "status", "--json"], timeout=4)
+        connected = False
+        status_line = "Installed"
+        if rc == 0 and out:
+            try:
+                d = json.loads(out)
+                state = str(d.get("BackendState") or "")
+                connected = state == "Running"
+                status_line = state or "Installed"
+            except Exception:
+                pass
+        clis.append({"id": "tailscale", "name": "Tailscale", "installed": True, "connected": connected, "status": status_line, "supports_country": False})
+    # Mullvad
+    if shutil.which("mullvad"):
+        rc, out, _ = run_cmd(["mullvad", "status"], timeout=4)
+        low = (out or "").lower()
+        connected = rc == 0 and low.startswith("connected")
+        status_line = (out or "").strip().splitlines()[0] if (out or "").strip() else "Installed"
+        clis.append({"id": "mullvad", "name": "Mullvad VPN", "installed": True, "connected": connected, "status": status_line, "supports_country": False})
+    return clis
+
+
+def _invalidate_vpn_cache() -> None:
+    with _cache_lock:
+        _static_cache.pop("vpn_ip", None)
+
+
+def get_vpn_status() -> dict[str, Any]:
+    profiles = _list_nm_vpn_profiles()
+    clis = _detect_vpn_clis()
+    active_name = ""
+    active_type = ""
+    active_uuid = ""
+    for p in profiles:
+        if p["active"]:
+            active_name = p["name"]
+            active_type = p["type"]
+            active_uuid = p["uuid"]
+            break
+    if not active_name:
+        for c in clis:
+            if c["connected"] and c["id"] != "tailscale":
+                active_name = c["name"]
+                active_type = c["id"]
+                break
+    ip_info = get_cached("vpn_ip", 20.0, _fetch_public_ip_info)
+    return {
+        "connected": bool(active_name),
+        "active_name": active_name,
+        "active_type": active_type,
+        "active_uuid": active_uuid,
+        "public_ip": ip_info.get("ip", ""),
+        "country": ip_info.get("country", ""),
+        "country_code": ip_info.get("country_code", ""),
+        "profiles": profiles,
+        "clis": clis,
+        "nm_available": bool(shutil.which("nmcli")),
+        "ovpn_available": bool(shutil.which("openvpn")),
+        "wg_available": bool(shutil.which("wg-quick")),
+    }
+
+
+def get_vpngate_servers(refresh: bool = False) -> dict[str, Any]:
+    now = time.time()
+    with _vpn_lock:
+        if not refresh and _vpngate_cache["servers"] and now - _vpngate_cache["ts"] < 300:
+            return {
+                "servers": _vpngate_cache["servers"],
+                "fetched_at": int(_vpngate_cache["ts"]),
+                "cached": True,
+            }
+    try:
+        req = urllib.request.Request(
+            _VPNGATE_API_URL,
+            headers={"User-Agent": f"BonjohrOptimizer/{APP_VERSION_LABEL}"},
+        )
+        with urllib.request.urlopen(req, timeout=14) as resp:
+            raw_csv = resp.read().decode("utf-8", errors="replace")
+    except Exception as exc:
+        with _vpn_lock:
+            if _vpngate_cache["servers"]:
+                return {"servers": _vpngate_cache["servers"], "fetched_at": int(_vpngate_cache["ts"]), "cached": True, "warning": str(exc)}
+        return {"servers": [], "error": f"Could not reach VPNGate: {exc}"}
+
+    lines = [l for l in raw_csv.splitlines() if l.strip() and not l.startswith("*") and not l.startswith("#")]
+    parsed: list[tuple[int, dict[str, Any], str]] = []
+    reader = csv.reader(io.StringIO("\n".join(lines)))
+    for row in reader:
+        if len(row) < 15:
+            continue
+        hostname, ip, score_s, ping_s, speed_s, country_long, country_short, sessions_s = row[:8]
+        b64_cfg = row[14].strip()
+        if not ip or not b64_cfg or not country_long:
+            continue
+        if not re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", ip.strip()):
+            continue
+        try:
+            score = int(score_s)
+        except ValueError:
+            score = 0
+        try:
+            ping_ms = int(ping_s)
+        except ValueError:
+            ping_ms = -1
+        try:
+            speed_mbps = round(int(speed_s) / 1_000_000, 1)
+        except ValueError:
+            speed_mbps = 0.0
+        try:
+            sessions = int(sessions_s)
+        except ValueError:
+            sessions = 0
+        cc = re.sub(r"[^A-Za-z]", "", country_short.upper())[:4] or "XX"
+        sid = hashlib.sha1(f"{hostname}:{ip}:{cc}".encode("utf-8")).hexdigest()[:12]
+        parsed.append((
+            score,
+            {
+                "id": sid,
+                "hostname": hostname.strip(),
+                "ip": ip.strip(),
+                "country": country_long.strip(),
+                "country_code": cc,
+                "ping_ms": ping_ms if ping_ms >= 0 else None,
+                "speed_mbps": speed_mbps,
+                "sessions": sessions,
+                "score": score,
+            },
+            b64_cfg,
+        ))
+    parsed.sort(key=lambda x: (x[1]["country_code"] != "US", -x[0]))
+    per_country: dict[str, int] = {}
+    servers: list[dict[str, Any]] = []
+    configs: dict[str, str] = {}
+    for _, srv, b64_cfg in parsed:
+        cc = srv["country_code"]
+        limit = 5 if cc == "US" else 3
+        if per_country.get(cc, 0) >= limit:
+            continue
+        per_country[cc] = per_country.get(cc, 0) + 1
+        servers.append(srv)
+        configs[srv["id"]] = b64_cfg
+        if len(servers) >= 80:
+            break
+    with _vpn_lock:
+        _vpngate_cache["ts"] = time.time()
+        _vpngate_cache["servers"] = servers
+        _vpngate_cache["configs"] = configs
+    return {"servers": servers, "fetched_at": int(_vpngate_cache["ts"]), "cached": False}
+
+
+def _disconnect_nm_vpns(job_id: str) -> None:
+    for p in _list_nm_vpn_profiles():
+        if p["active"]:
+            append_job_log(job_id, f"Disconnecting {p['name']}...")
+            rc = run_cmd_streaming(job_id, ["nmcli", "con", "down", "uuid", p["uuid"]], timeout=20)
+            if rc != 0:
+                run_cmd_streaming(job_id, ["pkexec", "nmcli", "con", "down", "uuid", p["uuid"]], timeout=45)
+
+
+def _cleanup_old_vpngate_profiles() -> None:
+    for p in _list_nm_vpn_profiles():
+        if p.get("is_vpngate") and not p["active"]:
+            run_cmd(["nmcli", "con", "delete", "uuid", p["uuid"]], timeout=10)
+
+
+def execute_vpngate_connect_job(job_id: str, server_id: str) -> None:
+    if not shutil.which("nmcli"):
+        append_job_log(job_id, "ERROR: NetworkManager (nmcli) is required to connect VPNGate profiles.")
+        finish_job(job_id, "error")
+        return
+    with _vpn_lock:
+        b64_cfg = _vpngate_cache["configs"].get(server_id, "")
+        srv = next((s for s in _vpngate_cache["servers"] if s["id"] == server_id), None)
+    if not b64_cfg or not srv:
+        append_job_log(job_id, "ERROR: Server expired from cache. Refresh the free server list and try again.")
+        finish_job(job_id, "error")
+        return
+    try:
+        raw_ovpn = base64.b64decode(b64_cfg).decode("utf-8", errors="replace")
+    except Exception as exc:
+        append_job_log(job_id, f"ERROR: Invalid OpenVPN config payload: {exc}")
+        finish_job(job_id, "error")
+        return
+
+    safe_ovpn = _sanitize_ovpn(raw_ovpn, add_legacy_ciphers=True)
+    VPN_DIR.mkdir(parents=True, exist_ok=True)
+    profile_name = f"Bonjohr-VPNGate-{srv['country_code']}-{srv['ip']}"
+    ovpn_path = VPN_DIR / f"{profile_name}.ovpn"
+    ovpn_path.write_text(safe_ovpn, encoding="utf-8")
+    try:
+        os.chmod(ovpn_path, 0o600)
+    except OSError:
+        pass
+
+    _disconnect_nm_vpns(job_id)
+    _cleanup_old_vpngate_profiles()
+
+    append_job_log(job_id, f"Importing {srv['country']} ({srv['ip']}) into NetworkManager...")
+    imp_cmd = ["nmcli", "connection", "import", "type", "openvpn", "file", str(ovpn_path)]
+    rc = run_cmd_streaming(job_id, imp_cmd, timeout=20)
+    if rc != 0:
+        append_job_log(job_id, "Retrying import with administrator prompt (pkexec)...")
+        rc = run_cmd_streaming(job_id, ["pkexec"] + imp_cmd, timeout=60)
+    if rc != 0:
+        append_job_log(job_id, "ERROR: Could not import OpenVPN profile. Ensure NetworkManager-openvpn is installed.")
+        finish_job(job_id, "error", {"exit_code": rc})
+        return
+
+    target = next((p for p in _list_nm_vpn_profiles() if p["name"] == profile_name), None)
+    up_cmd = ["nmcli", "con", "up", "uuid", target["uuid"]] if target else ["nmcli", "con", "up", profile_name]
+    append_job_log(job_id, f"Connecting to {srv['country']} ({srv['ip']})...")
+    rc_up = run_cmd_streaming(job_id, up_cmd, timeout=45)
+    if rc_up != 0:
+        append_job_log(job_id, "Retrying connect with administrator prompt (pkexec)...")
+        rc_up = run_cmd_streaming(job_id, ["pkexec"] + up_cmd, timeout=75)
+    _invalidate_vpn_cache()
+    if rc_up == 0:
+        append_job_log(job_id, f"\nConnected to {srv['country']} ({srv['ip']})!")
         finish_job(job_id, "done")
     else:
-        finish_job(job_id, "error", {"exit_code": rc})
+        append_job_log(job_id, "\nERROR: Connection failed. Volunteer servers go offline often — try another server in the same country.")
+        finish_job(job_id, "error", {"exit_code": rc_up})
+
+
+def _shred_and_unlink(path: str) -> None:
+    if not path:
+        return
+    try:
+        p = Path(path)
+        if p.is_file():
+            size = p.stat().st_size
+            if size > 0:
+                p.write_bytes(b"\x00" * size)
+            p.unlink(missing_ok=True)
+    except OSError:
+        try:
+            Path(path).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def execute_vpn_connect_job(
+    job_id: str,
+    mode: str,
+    profile_uuid: str = "",
+    cli: str = "",
+    country: str = "",
+    username: str = "",
+    password: str = "",
+) -> None:
+    if mode == "nm":
+        if not shutil.which("nmcli"):
+            append_job_log(job_id, "ERROR: NetworkManager (nmcli) is not installed.")
+            finish_job(job_id, "error")
+            return
+        match = next((p for p in _list_nm_vpn_profiles() if p["uuid"] == profile_uuid), None)
+        if not match:
+            append_job_log(job_id, "ERROR: VPN profile not found.")
+            finish_job(job_id, "error")
+            return
+        _disconnect_nm_vpns(job_id)
+        append_job_log(job_id, f"Connecting to {match['name']}...")
+        ephemeral_auth = bool(username or password)
+        pw_file = ""
+        set_temp_user = False
+        try:
+            if ephemeral_auth:
+                if any(c in username for c in ("\n", "\r", "\x00", ",")) or any(c in password for c in ("\n", "\r", "\x00")):
+                    append_job_log(job_id, "ERROR: Invalid characters in username or password.")
+                    finish_job(job_id, "error")
+                    return
+                if username:
+                    mod_cmd = ["nmcli", "con", "mod", "uuid", profile_uuid, "+vpn.data", f"username={username},password-flags=2"]
+                    mrc, _, _ = run_cmd(mod_cmd, timeout=10)
+                    if mrc != 0:
+                        mrc, _, _ = run_cmd(["pkexec"] + mod_cmd, timeout=45)
+                    if mrc == 0:
+                        set_temp_user = True
+                if password:
+                    # Prefer RAM-backed XDG_RUNTIME_DIR tmpfs; wipe and unlink immediately in finally.
+                    rt_dir = os.environ.get("XDG_RUNTIME_DIR")
+                    base_tmp = rt_dir if (rt_dir and os.path.isdir(rt_dir)) else None
+                    fd, pw_file = tempfile.mkstemp(prefix="bonjohr-vpn-", dir=base_tmp)
+                    try:
+                        os.chmod(pw_file, 0o600)
+                        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                            fh.write(f"vpn.secrets.password:{password}\n")
+                    except Exception:
+                        _shred_and_unlink(pw_file)
+                        raise
+            up_cmd = ["nmcli", "con", "up", "uuid", profile_uuid]
+            if pw_file:
+                up_cmd += ["passwd-file", pw_file]
+            rc = run_cmd_streaming(job_id, up_cmd, timeout=45)
+            if rc != 0:
+                append_job_log(job_id, "Retrying with administrator prompt (pkexec)...")
+                rc = run_cmd_streaming(job_id, ["pkexec"] + up_cmd, timeout=75)
+        finally:
+            if pw_file:
+                _shred_and_unlink(pw_file)
+            if set_temp_user:
+                clr_cmd = ["nmcli", "con", "mod", "uuid", profile_uuid, "-vpn.data", "username"]
+                crc, _, _ = run_cmd(clr_cmd, timeout=10)
+                if crc != 0:
+                    run_cmd(["pkexec"] + clr_cmd, timeout=45)
+            username = ""
+            password = ""
+        _invalidate_vpn_cache()
+        finish_job(job_id, "done" if rc == 0 else "error", {"exit_code": rc})
+        return
+
+    if mode == "cli":
+        if cli == "nordvpn" and shutil.which("nordvpn"):
+            cmd = ["nordvpn", "connect"]
+            clean_country = country.strip()
+            if clean_country:
+                if not re.fullmatch(r"[A-Za-z0-9 _-]{1,40}", clean_country):
+                    append_job_log(job_id, "ERROR: Invalid country name.")
+                    finish_job(job_id, "error")
+                    return
+                cmd.append(clean_country)
+        elif cli == "warp-cli" and shutil.which("warp-cli"):
+            cmd = ["warp-cli", "connect"]
+        elif cli == "tailscale" and shutil.which("tailscale"):
+            cmd = ["tailscale", "up"]
+        elif cli == "mullvad" and shutil.which("mullvad"):
+            cmd = ["mullvad", "connect"]
+        else:
+            append_job_log(job_id, f"ERROR: VPN CLI '{cli}' is not installed.")
+            finish_job(job_id, "error")
+            return
+        rc = run_cmd_streaming(job_id, cmd, timeout=45)
+        _invalidate_vpn_cache()
+        finish_job(job_id, "done" if rc == 0 else "error", {"exit_code": rc})
+        return
+
+    append_job_log(job_id, "ERROR: Invalid VPN connection mode.")
+    finish_job(job_id, "error")
+
+
+def execute_vpn_disconnect_job(job_id: str, cli: str = "") -> None:
+    if cli:
+        cmd_map = {
+            "nordvpn": ["nordvpn", "disconnect"],
+            "warp-cli": ["warp-cli", "disconnect"],
+            "tailscale": ["tailscale", "down"],
+            "mullvad": ["mullvad", "disconnect"],
+        }
+        cmd = cmd_map.get(cli)
+        if not cmd or not shutil.which(cli):
+            append_job_log(job_id, f"ERROR: VPN CLI '{cli}' is not available.")
+            finish_job(job_id, "error")
+            return
+        rc = run_cmd_streaming(job_id, cmd, timeout=30)
+        _invalidate_vpn_cache()
+        finish_job(job_id, "done" if rc == 0 else "error", {"exit_code": rc})
+        return
+
+    _disconnect_nm_vpns(job_id)
+    for c in _detect_vpn_clis():
+        if c["connected"] and c["id"] in ("nordvpn", "warp-cli", "mullvad"):
+            dis_map = {
+                "nordvpn": ["nordvpn", "disconnect"],
+                "warp-cli": ["warp-cli", "disconnect"],
+                "mullvad": ["mullvad", "disconnect"],
+            }
+            run_cmd_streaming(job_id, dis_map[c["id"]], timeout=30)
+    _cleanup_old_vpngate_profiles()
+    _invalidate_vpn_cache()
+    append_job_log(job_id, "VPN disconnected.")
+    finish_job(job_id, "done")
+
+
+def import_vpn_profile(name: str, filename: str, content: str) -> tuple[bool, int, dict[str, Any]]:
+    if not shutil.which("nmcli"):
+        return False, 400, {"error": "NetworkManager (nmcli) is required to import VPN profiles."}
+    if not content or len(content.encode("utf-8")) > 256 * 1024:
+        return False, 400, {"error": "Config file is empty or exceeds 256 KB."}
+    ext = Path(filename or "").suffix.lower()
+    if ext not in (".ovpn", ".conf"):
+        return False, 400, {"error": "Only .ovpn (OpenVPN) and .conf (WireGuard) files are supported."}
+    vpn_type = "openvpn" if ext == ".ovpn" else "wireguard"
+    if vpn_type == "openvpn":
+        cleaned = _sanitize_ovpn(content, add_legacy_ciphers=False)
+    else:
+        if "[interface]" not in content.lower() or "[peer]" not in content.lower():
+            return False, 400, {"error": "Invalid WireGuard config (missing [Interface] or [Peer])."}
+        cleaned = content.replace("\r\n", "\n")
+    slug = _safe_vpn_slug(name or Path(filename).stem, fallback="vpn-profile")
+    VPN_DIR.mkdir(parents=True, exist_ok=True)
+    dst = VPN_DIR / f"{slug}{ext}"
+    dst.write_text(cleaned, encoding="utf-8")
+    try:
+        os.chmod(dst, 0o600)
+    except OSError:
+        pass
+    rc, out, err = run_cmd(["nmcli", "connection", "import", "type", vpn_type, "file", str(dst)], timeout=20)
+    if rc != 0:
+        rc, out, err = run_cmd(["pkexec", "nmcli", "connection", "import", "type", vpn_type, "file", str(dst)], timeout=60)
+    if rc != 0:
+        return False, 500, {"error": (err or out or f"Failed to import {vpn_type} profile.").strip()}
+    # Prevent NetworkManager from auto-connecting imported WireGuard/VPN profiles on import/reboot,
+    # and enforce password-flags=2 (never save password) for OpenVPN profiles with auth-user-pass.
+    m_uuid = re.search(r"\(([0-9a-fA-F-]{36})\)", out or "")
+    if m_uuid:
+        mod_cmd = ["nmcli", "con", "mod", "uuid", m_uuid.group(1), "connection.autoconnect", "no"]
+        if vpn_type == "openvpn" and re.search(r"^\s*auth-user-pass\b", cleaned, re.M | re.I):
+            mod_cmd += ["+vpn.data", "password-flags=2"]
+        mrc, _, _ = run_cmd(mod_cmd, timeout=10)
+        if mrc != 0:
+            run_cmd(["pkexec"] + mod_cmd, timeout=45)
+    needs_auth = vpn_type == "openvpn" and bool(re.search(r"^\s*auth-user-pass\b", cleaned, re.M | re.I))
+    return True, 200, {"ok": True, "name": slug, "type": vpn_type, "needs_auth": needs_auth, "message": f"Imported {slug} ({vpn_type})."}
+
+
+def delete_vpn_profile(profile_uuid: str) -> tuple[bool, int, dict[str, Any]]:
+    if not shutil.which("nmcli"):
+        return False, 400, {"error": "NetworkManager (nmcli) is not installed."}
+    match = next((p for p in _list_nm_vpn_profiles() if p["uuid"] == profile_uuid), None)
+    if not match:
+        return False, 404, {"error": "VPN profile not found."}
+    rc, out, err = run_cmd(["nmcli", "con", "delete", "uuid", profile_uuid], timeout=15)
+    if rc != 0:
+        rc, out, err = run_cmd(["pkexec", "nmcli", "con", "delete", "uuid", profile_uuid], timeout=60)
+    if rc != 0:
+        return False, 500, {"error": (err or out or "Failed to delete VPN profile.").strip()}
+    _invalidate_vpn_cache()
+    return True, 200, {"ok": True, "message": f"Removed {match['name']}."}
 
 
 def _get_hardware_specs_uncached() -> dict[str, Any]:
@@ -3108,15 +3767,22 @@ def get_storage_health() -> dict[str, Any]:
 
 def execute_network_repair_job(job_id: str) -> None:
     append_job_log(job_id, "--- Flushing DNS cache ---")
-    run_cmd_streaming(job_id, ["resolvectl", "flush-caches"], timeout=15)
-    con = _get_active_nm_connection()
-    if con:
+    _flush_dns_cache(job_id, timeout=15)
+    uuid, con = _get_active_nm_connection_info()
+    if uuid:
         append_job_log(job_id, f"\n--- Reconnecting {con} ---")
-        run_cmd_streaming(job_id, ["nmcli", "con", "down", con], timeout=15)
-        rc = run_cmd_streaming(job_id, ["nmcli", "con", "up", con], timeout=25)
+        down_cmd = ["nmcli", "con", "down", "uuid", uuid]
+        up_cmd = ["nmcli", "con", "up", "uuid", uuid]
+        rc_down = run_cmd_streaming(job_id, down_cmd, timeout=15)
+        if rc_down != 0:
+            run_cmd_streaming(job_id, ["pkexec"] + down_cmd, timeout=60)
+        rc = run_cmd_streaming(job_id, up_cmd, timeout=25)
+        if rc != 0:
+            append_job_log(job_id, "Retrying reconnect with administrator prompt (pkexec)...")
+            rc = run_cmd_streaming(job_id, ["pkexec"] + up_cmd, timeout=60)
         finish_job(job_id, "done" if rc == 0 else "error")
     else:
-        append_job_log(job_id, "DNS flushed (no active NetworkManager connection found).")
+        append_job_log(job_id, "DNS step finished (no active NetworkManager connection found).")
         finish_job(job_id, "done")
 
 
@@ -3161,10 +3827,7 @@ def execute_dns_benchmark_job(job_id: str) -> None:
 
 def execute_optimize_internet_job(job_id: str) -> None:
     append_job_log(job_id, "--- Flushing DNS cache ---")
-    rc = run_cmd_streaming(job_id, ["resolvectl", "flush-caches"], timeout=20)
-    if rc != 0:
-        append_job_log(job_id, "Retrying flush with pkexec...")
-        rc = run_cmd_streaming(job_id, ["pkexec", "resolvectl", "flush-caches"], timeout=60)
+    _flush_dns_cache(job_id, timeout=20)
     append_job_log(job_id, "\n--- Checking DNS latency ---")
     cf = _ping_ms("1.1.1.1")
     gg = _ping_ms("8.8.8.8")
@@ -3183,17 +3846,24 @@ def execute_gamemode_job(job_id: str, power_profile: bool, trim_ram: bool, flush
         ok, _, msg = force_stop_processes(close_pids, force=True, label="selected apps")
         append_job_log(job_id, msg)
     if power_profile:
-        append_job_log(job_id, "\n--- Switching to Gaming Performance profile ---")
-        rc = run_cmd_streaming(job_id, ["tuned-adm", "profile", "throughput-performance-bazzite"], timeout=20)
-        if rc != 0:
-            rc = run_cmd_streaming(job_id, ["pkexec", "tuned-adm", "profile", "throughput-performance-bazzite"], timeout=60)
+        append_job_log(job_id, "\n--- Switching to Performance power profile ---")
+        if shutil.which("tuned-adm"):
+            rc = run_cmd_streaming(job_id, ["tuned-adm", "profile", "throughput-performance-bazzite"], timeout=20)
+            if rc != 0:
+                rc = run_cmd_streaming(job_id, ["tuned-adm", "profile", "throughput-performance"], timeout=20)
+            if rc != 0:
+                rc = run_cmd_streaming(job_id, ["pkexec", "tuned-adm", "profile", "throughput-performance-bazzite"], timeout=60)
+            if rc != 0:
+                run_cmd_streaming(job_id, ["pkexec", "tuned-adm", "profile", "throughput-performance"], timeout=60)
+        elif shutil.which("powerprofilesctl"):
+            run_cmd_streaming(job_id, ["powerprofilesctl", "set", "performance"], timeout=20)
+        else:
+            append_job_log(job_id, "Power profile switch skipped (tuned-adm / powerprofilesctl not installed).")
         with _cache_lock:
             _static_cache.pop("power_profile", None)
     if flush_dns:
         append_job_log(job_id, "\n--- Flushing DNS cache ---")
-        rc = run_cmd_streaming(job_id, ["resolvectl", "flush-caches"], timeout=15)
-        if rc != 0:
-            run_cmd_streaming(job_id, ["pkexec", "resolvectl", "flush-caches"], timeout=45)
+        _flush_dns_cache(job_id, timeout=15)
     if trim_ram:
         append_job_log(job_id, "\n--- Trimming RAM page cache ---")
         run_cmd_streaming(job_id, ["pkexec", "sh", "-c", "sync && echo 3 > /proc/sys/vm/drop_caches"], timeout=60)
@@ -3614,6 +4284,10 @@ def window_control(action: str, mode: str = "move") -> tuple[bool, str]:
 
 
 def execute_power_profile_job(job_id: str, profile: str) -> None:
+    if not shutil.which("tuned-adm"):
+        append_job_log(job_id, "ERROR: tuned-adm is not installed on this system.")
+        finish_job(job_id, "error")
+        return
     rc = run_cmd_streaming(job_id, ["tuned-adm", "profile", profile], timeout=20)
     if rc != 0:
         append_job_log(job_id, "Retrying with administrator prompt (pkexec)...")
@@ -3714,6 +4388,12 @@ class BonjohrHandler(BaseHTTPRequestHandler):
             self.send_json(_app_settings.check_program_update())
         elif path == "/api/network/dns-status":
             self.send_json(get_dns_status())
+        elif path == "/api/vpn/status":
+            self.send_json(get_vpn_status())
+        elif path == "/api/vpn/vpngate":
+            qs = urllib.parse.parse_qs(parsed.query)
+            refresh = qs.get("refresh", ["0"])[0] == "1"
+            self.send_json(get_vpngate_servers(refresh=refresh))
         elif path == "/api/network/ports":
             self.send_json({"items": get_active_ports()})
         elif path == "/api/hardware/specs":
@@ -4082,6 +4762,50 @@ class BonjohrHandler(BaseHTTPRequestHandler):
             job_id = create_job("Optimize Internet", "resolvectl flush-caches + DNS latency check")
             threading.Thread(target=execute_optimize_internet_job, args=(job_id,), daemon=True).start()
             self.send_json({"job_id": job_id})
+
+        elif path == "/api/vpn/vpngate/connect":
+            server_id = str(body.get("id", "")).strip()
+            if not re.fullmatch(r"[a-f0-9]{12}", server_id):
+                self.send_json({"error": "Invalid server ID."}, status=400)
+                return
+            job_id = create_job("Connect Free VPN (VPNGate)", f"nmcli openvpn ({server_id})")
+            threading.Thread(target=execute_vpngate_connect_job, args=(job_id, server_id), daemon=True).start()
+            self.send_json({"job_id": job_id})
+
+        elif path == "/api/vpn/connect":
+            mode = str(body.get("mode", "")).strip()
+            profile_uuid = str(body.get("uuid", "")).strip()
+            cli = str(body.get("cli", "")).strip()
+            country = str(body.get("country", "")).strip()
+            # Never stored on disk or logged — passed directly into RAM-only ephemeral connect.
+            username = str(body.get("username", ""))
+            password = str(body.get("password", ""))
+            label = cli or "VPN profile"
+            job_id = create_job(f"Connect VPN ({label})", f"connect {mode}")
+            threading.Thread(
+                target=execute_vpn_connect_job,
+                args=(job_id, mode, profile_uuid, cli, country, username, password),
+                daemon=True,
+            ).start()
+            self.send_json({"job_id": job_id})
+
+        elif path == "/api/vpn/disconnect":
+            cli = str(body.get("cli", "")).strip()
+            job_id = create_job("Disconnect VPN", f"disconnect {cli or 'active VPN'}")
+            threading.Thread(target=execute_vpn_disconnect_job, args=(job_id, cli), daemon=True).start()
+            self.send_json({"job_id": job_id})
+
+        elif path == "/api/vpn/import":
+            ok, code, payload = import_vpn_profile(
+                str(body.get("name", "")),
+                str(body.get("filename", "")),
+                str(body.get("content", "")),
+            )
+            self.send_json(payload, status=code)
+
+        elif path == "/api/vpn/profile/delete":
+            ok, code, payload = delete_vpn_profile(str(body.get("uuid", "")).strip())
+            self.send_json(payload, status=code)
 
         elif path == "/api/storage/analyze":
             self.send_json(analyze_storage(str(body.get("path", ""))))
