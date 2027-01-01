@@ -1,0 +1,70 @@
+name: Build Bazzite Package & Parity Check
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to attach tarball to (e.g. v1.9.1)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-bazzite:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check Bazzite/Windows parity
+        run: python3 scripts/build-editions.py --check-only
+
+      - name: Resolve version tag
+        id: meta
+        run: |
+          TAG="${{ inputs.tag }}"
+          if [ -z "$TAG" ]; then
+            if [ "${{ github.ref_type }}" = "tag" ]; then
+              TAG="${{ github.ref_name }}"
+            else
+              TAG="$(python3 -c 'import ast, pathlib; t=ast.parse(pathlib.Path("app.py").read_text()); print("v"+next(ast.literal_eval(n.value) for n in t.body if isinstance(n,ast.Assign) and any(isinstance(x,ast.Name) and x.id=="APP_VERSION" for x in n.targets)))')"
+            fi
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Building Bazzite package for $TAG"
+
+      - name: Build Bazzite package
+        run: |
+          python3 scripts/build-editions.py --edition bazzite --tag "${{ steps.meta.outputs.tag }}"
+          ls -lh dist/
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Bonjohr-Optimizer-Bazzite-${{ steps.meta.outputs.tag }}
+          path: |
+            dist/Bonjohr-Optimizer-Bazzite-${{ steps.meta.outputs.tag }}.tar.gz
+            dist/SHA256SUMS-bazzite.txt
+
+      - name: Attach Bazzite tarball to GitHub Release
+        if: github.ref_type == 'tag' || inputs.tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          TARBALL="dist/Bonjohr-Optimizer-Bazzite-${TAG}.tar.gz"
+          SUMS="dist/SHA256SUMS-bazzite.txt"
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Bonjohr Optimizer $TAG" --generate-notes
+          gh release upload "$TAG" "$TARBALL" "$SUMS" --clobber
