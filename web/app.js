@@ -3437,6 +3437,12 @@ async function loadVpnStatus() {
   try {
     const s = await api("/api/vpn/status");
     _vpnOvpnAvailable = s.ovpn_available !== false;
+    const ovpnBanner = document.getElementById("vpnOvpnBanner");
+    if (ovpnBanner) {
+      const needBanner = window.__platformMeta?.platform === "windows" && !_vpnOvpnAvailable;
+      ovpnBanner.classList.toggle("hidden", !needBanner);
+      ovpnBanner.style.display = needBanner ? "flex" : "none";
+    }
     const ipPart = s.public_ip ? `${s.public_ip}${s.country_code ? ` · ${s.country_code}` : ""}` : "";
     if (chip) {
       if (s.connected) {
@@ -3700,9 +3706,51 @@ document.getElementById("vpnAuthSubmit")?.addEventListener("click", async () => 
   }
 });
 
+let _installingOvpn = false;
+async function installOpenVpnIntegrated(onReady) {
+  if (_installingOvpn) {
+    toast("OpenVPN installation is already running…", "info");
+    return;
+  }
+  _installingOvpn = true;
+  const btn = document.getElementById("btnVpnInstallOvpn");
+  if (btn) { btn.disabled = true; btn.textContent = "Installing…"; }
+  toast("Installing OpenVPN engine automatically…", "info");
+  try {
+    const res = await api("/api/vpn/install-openvpn", { method: "POST", body: "{}" });
+    pollJob(res.job_id, async (job) => {
+      _installingOvpn = false;
+      if (btn) { btn.disabled = false; btn.textContent = "Install OpenVPN"; }
+      if (job.status === "done") {
+        await loadVpnStatus();
+        toast("OpenVPN installed and ready!", "ok");
+        if (onReady) onReady();
+      } else {
+        toast("OpenVPN install failed — check Activity Log.", "err");
+      }
+    });
+  } catch (err) {
+    _installingOvpn = false;
+    if (btn) { btn.disabled = false; btn.textContent = "Install OpenVPN"; }
+    toast(err.message, "err");
+  }
+}
+
+document.getElementById("btnVpnInstallOvpn")?.addEventListener("click", () => installOpenVpnIntegrated());
+
 document.getElementById("vpnCard")?.addEventListener("click", async (e) => {
   const vgBtn = e.target.closest("[data-vpngate-connect]");
   if (vgBtn) {
+    if (window.__platformMeta?.platform === "windows" && !_vpnOvpnAvailable) {
+      const sid = vgBtn.dataset.vpngateConnect;
+      installOpenVpnIntegrated(async () => {
+        try {
+          const res = await api("/api/vpn/vpngate/connect", { method: "POST", body: JSON.stringify({ id: sid }) });
+          pollJob(res.job_id, () => { loadVpnStatus(); loadDnsStatus(); });
+        } catch (err) { toast(err.message, "err"); }
+      });
+      return;
+    }
     try {
       const res = await api("/api/vpn/vpngate/connect", { method: "POST", body: JSON.stringify({ id: vgBtn.dataset.vpngateConnect }) });
       pollJob(res.job_id, () => { loadVpnStatus(); loadDnsStatus(); });
@@ -3712,7 +3760,19 @@ document.getElementById("vpnCard")?.addEventListener("click", async (e) => {
   const nmBtn = e.target.closest("[data-vpn-nm-connect]");
   if (nmBtn) {
     if (window.__platformMeta?.platform === "windows" && !_vpnOvpnAvailable && String(nmBtn.dataset.vpnNmConnect || "").toLowerCase().endsWith(".ovpn")) {
-      toast("OpenVPN is not installed. Run: winget install OpenVPNTechnologies.OpenVPN", "err");
+      const uuid = nmBtn.dataset.vpnNmConnect;
+      const name = nmBtn.dataset.vpnNmName;
+      const needsAuth = nmBtn.dataset.vpnNmAuth === "1";
+      installOpenVpnIntegrated(async () => {
+        if (needsAuth) {
+          openVpnAuthModal(uuid, name);
+          return;
+        }
+        try {
+          const res = await api("/api/vpn/connect", { method: "POST", body: JSON.stringify({ mode: "nm", uuid }) });
+          pollJob(res.job_id, () => { loadVpnStatus(); loadDnsStatus(); });
+        } catch (err) { toast(err.message, "err"); }
+      });
       return;
     }
     if (nmBtn.dataset.vpnNmAuth === "1") {

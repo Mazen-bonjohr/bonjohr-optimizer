@@ -102,6 +102,7 @@ WINDOWS_ONLY_ROUTES = {
     "/api/tweaks/winutil",
     "/api/vpn/creds/delete",
     "/api/vpn/import-dialog",
+    "/api/vpn/install-openvpn",
     "/api/win/bloat/remove",
     "/api/win/bloat/status",
     "/api/win/repair",

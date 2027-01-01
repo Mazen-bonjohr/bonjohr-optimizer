@@ -4004,6 +4004,34 @@ def execute_vpngate_connect_job(job_id: str, server_id: str) -> None:
     _start_win_ovpn_job(job_id, ovpn_path, profile_name)
 
 
+def execute_install_openvpn_job(job_id: str) -> None:
+    if _find_openvpn_exe():
+        append_job_log(job_id, "OpenVPN is already installed!")
+        finish_job(job_id, "done", {"installed": True})
+        return
+    if not shutil.which("winget"):
+        append_job_log(job_id, "ERROR: winget is not available on this Windows PC.")
+        finish_job(job_id, "error", {"installed": False})
+        return
+    append_job_log(job_id, "Installing official OpenVPN (includes Wintun/TAP network driver)...")
+    rc = run_cmd_streaming(
+        job_id,
+        [
+            "winget", "install", "--exact", "--id", "OpenVPNTechnologies.OpenVPN",
+            "--silent", "--accept-package-agreements", "--accept-source-agreements",
+            "--disable-interactivity",
+        ],
+        timeout=300,
+    )
+    if _find_openvpn_exe():
+        _invalidate_vpn_cache()
+        append_job_log(job_id, "\nOpenVPN installed and ready! You can connect now.")
+        finish_job(job_id, "done", {"installed": True})
+    else:
+        append_job_log(job_id, f"\nOpenVPN install finished with exit code {rc}. Check Activity Log above.")
+        finish_job(job_id, "error", {"installed": False, "exit_code": rc})
+
+
 def execute_vpn_connect_job(job_id: str, mode: str, profile_uuid: str = "", cli: str = "", country: str = "", username: str = "", password: str = "", save_creds: bool = False) -> None:
     if mode == "nm":
         fp = (VPN_DIR / Path(profile_uuid).name).resolve()
@@ -5627,6 +5655,10 @@ class BonjohrWinHandler(BaseHTTPRequestHandler):
                 args=(job_id, mode, str(body.get("uuid", "")), str(body.get("cli", "")), str(body.get("country", "")), str(body.get("username", "")), str(body.get("password", "")), bool(body.get("save_creds", False))),
                 daemon=True,
             ).start()
+            self.send_json({"job_id": job_id})
+        elif path == "/api/vpn/install-openvpn":
+            job_id = create_job("Install OpenVPN", "winget install --exact --id OpenVPNTechnologies.OpenVPN --silent")
+            threading.Thread(target=execute_install_openvpn_job, args=(job_id,), daemon=True).start()
             self.send_json({"job_id": job_id})
         elif path == "/api/vpn/creds/delete":
             fname = Path(str(body.get("uuid", "")).strip()).name
