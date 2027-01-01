@@ -4042,9 +4042,11 @@ function renderPrivacyMonitor() {
   const cChip = document.getElementById("privCamChip");
   const mChip = document.getElementById("privMicChip");
   const gBtn = document.getElementById("btnCamGlobalToggle");
+  const gMicBtn = document.getElementById("btnMicGlobalToggle");
   const globalAllowed = _privData.global_camera_allowed !== false;
+  const globalMicAllowed = _privData.global_mic_allowed !== false;
   if (cVal) cVal.textContent = !globalAllowed ? "Disabled" : (camCnt ? `${camCnt} in use` : "Idle");
-  if (mVal) mVal.textContent = micCnt ? `${micCnt} in use` : "Idle";
+  if (mVal) mVal.textContent = !globalMicAllowed ? "Disabled" : (micCnt ? `${micCnt} in use` : "Idle");
   if (cChip) {
     cChip.textContent = !globalAllowed ? "Camera: Disabled" : (camCnt ? `Camera: ${camCnt} active` : "Camera: Idle");
     cChip.className = `chip ${!globalAllowed ? "" : (camCnt ? "priv-active" : "priv-idle")}`;
@@ -4056,9 +4058,16 @@ function renderPrivacyMonitor() {
     gBtn.style.fontSize = "12px";
     gBtn.dataset.camAllow = globalAllowed ? "0" : "1";
   }
+  if (gMicBtn) {
+    gMicBtn.textContent = globalMicAllowed ? "Disable Mic" : "Enable Mic";
+    gMicBtn.className = globalMicAllowed ? "btn-danger btn-xs" : "btn-primary btn-xs";
+    gMicBtn.style.padding = "7px 12px";
+    gMicBtn.style.fontSize = "12px";
+    gMicBtn.dataset.micAllow = globalMicAllowed ? "0" : "1";
+  }
   if (mChip) {
-    mChip.textContent = micCnt ? `Mic: ${micCnt} active` : "Mic: Idle";
-    mChip.className = `chip ${micCnt ? "priv-active" : "priv-idle"}`;
+    mChip.textContent = !globalMicAllowed ? "Mic: Disabled" : (micCnt ? `Mic: ${micCnt} active` : "Mic: Idle");
+    mChip.className = `chip ${!globalMicAllowed ? "" : (micCnt ? "priv-active" : "priv-idle")}`;
   }
 
   let rows = [];
@@ -4087,11 +4096,16 @@ function renderPrivacyMonitor() {
         : `<span class="chip">${r.allowed === false ? "Blocked" : "Inactive"}</span>`;
       const rawLast = String(r.last_used || "").trim();
       const lastUsed = (!rawLast || rawLast === "Inactive" || rawLast === "Never used" || rawLast === "Unknown") ? "-" : rawLast;
-      const canToggle = Boolean(r.can_toggle && r.app_id && r.device === "camera");
-      const lockedByGlobal = canToggle && !globalAllowed;
-      const action = canToggle
-        ? `<button class="${r.allowed === false ? "btn-primary" : "btn-danger"} btn-xs" data-cam-toggle="${escapeHtml(r.app_id)}" data-cam-allow="${r.allowed === false ? "1" : "0"}" data-cam-nonpkg="${r.non_packaged ? "1" : "0"}"${lockedByGlobal ? ' disabled title="Camera is disabled for all apps"' : ""}>${r.allowed === false ? "Allow" : "Disable"}</button>`
-        : `<span class="muted" style="font-size:11px">—</span>`;
+      const canCamToggle = Boolean(r.can_toggle && r.app_id && r.device === "camera");
+      const canMicToggle = Boolean(r.can_toggle && r.app_id && r.device === "microphone");
+      let action = `<span class="muted" style="font-size:11px">—</span>`;
+      if (canCamToggle) {
+        const lockedByGlobal = !globalAllowed;
+        action = `<button class="${r.allowed === false ? "btn-primary" : "btn-danger"} btn-xs" data-cam-toggle="${escapeHtml(r.app_id)}" data-cam-allow="${r.allowed === false ? "1" : "0"}" data-cam-nonpkg="${r.non_packaged ? "1" : "0"}"${lockedByGlobal ? ' disabled title="Camera is disabled for all apps"' : ""}>${r.allowed === false ? "Allow" : "Disable"}</button>`;
+      } else if (canMicToggle) {
+        const lockedByGlobal = !globalMicAllowed;
+        action = `<button class="${r.allowed === false ? "btn-primary" : "btn-danger"} btn-xs" data-mic-toggle="${escapeHtml(r.app_id)}" data-mic-allow="${r.allowed === false ? "1" : "0"}" data-mic-nonpkg="${r.non_packaged ? "1" : "0"}"${lockedByGlobal ? ' disabled title="Microphone is disabled for all apps"' : ""}>${r.allowed === false ? "Allow" : "Disable"}</button>`;
+      }
       return `<tr>
         <td><strong>${escapeHtml(r.name)}</strong></td>
         <td>${devLabel}</td>
@@ -4136,21 +4150,52 @@ document.getElementById("btnCamGlobalToggle")?.addEventListener("click", async (
     toast(err.message, "err");
   }
 });
-document.getElementById("privBody")?.addEventListener("click", async (e) => {
-  const btn = e.target.closest("[data-cam-toggle]");
-  if (!btn) return;
-  const app_id = btn.dataset.camToggle;
-  const allow = btn.dataset.camAllow === "1";
-  const non_packaged = btn.dataset.camNonpkg === "1";
+document.getElementById("btnMicGlobalToggle")?.addEventListener("click", async (e) => {
+  const allow = e.currentTarget.dataset.micAllow === "1";
   try {
-    const res = await api("/api/protection/camera-toggle", {
+    const res = await api("/api/protection/mic-global", {
       method: "POST",
-      body: JSON.stringify({ app_id, allow, non_packaged }),
+      body: JSON.stringify({ allow }),
     });
-    toast(res.message || (allow ? "Camera allowed." : "Camera disabled."), "ok");
+    toast(res.message || (allow ? "Microphone enabled." : "Microphone disabled."), "ok");
     loadPrivacyOnly();
   } catch (err) {
     toast(err.message, "err");
+  }
+});
+document.getElementById("privBody")?.addEventListener("click", async (e) => {
+  const camBtn = e.target.closest("[data-cam-toggle]");
+  if (camBtn) {
+    const app_id = camBtn.dataset.camToggle;
+    const allow = camBtn.dataset.camAllow === "1";
+    const non_packaged = camBtn.dataset.camNonpkg === "1";
+    try {
+      const res = await api("/api/protection/camera-toggle", {
+        method: "POST",
+        body: JSON.stringify({ app_id, allow, non_packaged }),
+      });
+      toast(res.message || (allow ? "Camera allowed." : "Camera disabled."), "ok");
+      loadPrivacyOnly();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+    return;
+  }
+  const micBtn = e.target.closest("[data-mic-toggle]");
+  if (micBtn) {
+    const app_id = micBtn.dataset.micToggle;
+    const allow = micBtn.dataset.micAllow === "1";
+    const non_packaged = micBtn.dataset.micNonpkg === "1";
+    try {
+      const res = await api("/api/protection/mic-toggle", {
+        method: "POST",
+        body: JSON.stringify({ app_id, allow, non_packaged }),
+      });
+      toast(res.message || (allow ? "Microphone allowed." : "Microphone disabled."), "ok");
+      loadPrivacyOnly();
+    } catch (err) {
+      toast(err.message, "err");
+    }
   }
 });
 document.getElementById("btnProtRefresh")?.addEventListener("click", () => {

@@ -3774,6 +3774,7 @@ def _scan_flatpak_media_perms() -> tuple[list[dict[str, Any]], list[dict[str, An
         ov_rc, ov_out, _ = run_cmd(["flatpak", "override", "--user", "--show", app_id], timeout=3)
         ov_low = (ov_out or "").lower() if ov_rc == 0 else ""
         cam_blocked = (app_id in portal_denied) or bool(re.search(r"devices=.*(!all|!camera)", ov_low))
+        mic_blocked = bool(re.search(r"sockets=.*!pulseaudio", ov_low))
         if has_cam or cam_blocked:
             cam.append({
                 "name": name or app_id,
@@ -3781,8 +3782,13 @@ def _scan_flatpak_media_perms() -> tuple[list[dict[str, Any]], list[dict[str, An
                 "allowed": not cam_blocked,
                 "detail": "Flatpak permission (camera blocked)" if cam_blocked else "Flatpak permission (camera/devices)",
             })
-        if has_mic:
-            mic.append({"name": name or app_id, "id": app_id, "detail": "Flatpak permission (audio/mic)"})
+        if has_mic or mic_blocked:
+            mic.append({
+                "name": name or app_id,
+                "id": app_id,
+                "allowed": not mic_blocked,
+                "detail": "Flatpak permission (mic/audio blocked)" if mic_blocked else "Flatpak permission (audio/mic)",
+            })
     return cam, mic
 
 
@@ -3838,6 +3844,48 @@ def toggle_global_camera(allow: bool) -> tuple[bool, int, dict[str, Any]]:
     if rc != 0:
         return False, 500, {"error": (err or "Could not re-enable uvcvideo driver.").strip()}
     return True, 200, {"ok": True, "allowed": True, "message": "Camera driver (uvcvideo) enabled."}
+
+
+def _is_global_linux_mic_allowed() -> bool:
+    if shutil.which("pactl"):
+        rc, out, _ = run_cmd(["pactl", "get-source-mute", "@DEFAULT_SOURCE@"], timeout=3)
+        if rc == 0 and out:
+            return "yes" not in out.lower()
+    if shutil.which("wpctl"):
+        rc, out, _ = run_cmd(["wpctl", "get-volume", "@DEFAULT_AUDIO_SOURCE@"], timeout=3)
+        if rc == 0 and out:
+            return "[MUTED]" not in out
+    return True
+
+
+def toggle_mic_permission(app_id: str, allow: bool) -> tuple[bool, int, dict[str, Any]]:
+    if not shutil.which("flatpak"):
+        return False, 400, {"error": "Flatpak is not installed."}
+    if not app_id or not re.fullmatch(r"[A-Za-z0-9._-]+", app_id) or _is_excluded_app("", app_id):
+        return False, 400, {"error": "Invalid application ID."}
+    flag = "--socket=pulseaudio" if allow else "--nosocket=pulseaudio"
+    rc, out, err = run_cmd(["flatpak", "override", "--user", flag, app_id], timeout=10)
+    if rc != 0:
+        return False, 500, {"error": (err or out or "Failed to update Flatpak microphone permission.").strip()}
+    with _cache_lock:
+        _static_cache.pop("flatpak_media_perms", None)
+    state_word = "enabled" if allow else "disabled"
+    return True, 200, {"ok": True, "message": f"Microphone/audio {state_word} for {app_id}. Restart the app for changes to apply."}
+
+
+def toggle_global_mic(allow: bool) -> tuple[bool, int, dict[str, Any]]:
+    mute_val = "0" if allow else "1"
+    if shutil.which("pactl"):
+        rc, out, err = run_cmd(["pactl", "set-source-mute", "@DEFAULT_SOURCE@", mute_val], timeout=5)
+        if rc == 0:
+            return True, 200, {"ok": True, "allowed": allow, "message": f"Microphone {'unmuted' if allow else 'muted'} for all apps."}
+        return False, 500, {"error": (err or out or "Could not update microphone mute state.").strip()}
+    if shutil.which("wpctl"):
+        rc, out, err = run_cmd(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "0" if allow else "1"], timeout=5)
+        if rc == 0:
+            return True, 200, {"ok": True, "allowed": allow, "message": f"Microphone {'unmuted' if allow else 'muted'} for all apps."}
+        return False, 500, {"error": (err or out or "Could not update microphone mute state.").strip()}
+    return False, 400, {"error": "Neither pactl nor wpctl is available to toggle microphone."}
 
 
 def get_privacy_status() -> dict[str, Any]:
@@ -4001,8 +4049,9 @@ def get_privacy_status() -> dict[str, Any]:
                 "pid": 0,
                 "detail": f["detail"],
                 "last_used": "-",
-                "allowed": True,
-                "can_toggle": False,
+                "allowed": bool(f.get("allowed", True)),
+                "can_toggle": True,
+                "app_id": f["id"],
             })
 
     cam_active_list = sorted(cam_active.values(), key=lambda x: x["name"].lower())
@@ -4019,6 +4068,7 @@ def get_privacy_status() -> dict[str, Any]:
         "camera_count": len(cam_active_list),
         "mic_count": len(mic_active_list),
         "global_camera_allowed": bool(cam_mods),
+        "global_mic_allowed": _is_global_linux_mic_allowed(),
         "camera_modules": cam_mods,
     }
 
@@ -5459,6 +5509,17 @@ class BonjohrHandler(BaseHTTPRequestHandler):
 
         elif path == "/api/protection/camera-global":
             ok, code, payload = toggle_global_camera(bool(body.get("allow", False)))
+            self.send_json(payload, status=code)
+
+        elif path == "/api/protection/mic-toggle":
+            ok, code, payload = toggle_mic_permission(
+                str(body.get("app_id", "")),
+                bool(body.get("allow", False)),
+            )
+            self.send_json(payload, status=code)
+
+        elif path == "/api/protection/mic-global":
+            ok, code, payload = toggle_global_mic(bool(body.get("allow", False)))
             self.send_json(payload, status=code)
 
         elif path == "/api/storage/analyze":

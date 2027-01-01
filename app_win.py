@@ -4083,11 +4083,54 @@ def toggle_global_camera(allow: bool) -> tuple[bool, int, dict[str, Any]]:
         return False, 500, {"error": f"Could not update global camera setting: {exc}"}
 
 
+def _is_global_win_mic_allowed() -> bool:
+    if winreg is None:
+        return True
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone") as k:
+            val, _ = winreg.QueryValueEx(k, "Value")
+            return str(val).lower() != "deny"
+    except OSError:
+        return True
+
+
+def toggle_mic_permission(app_id: str, allow: bool, non_packaged: bool = False) -> tuple[bool, int, dict[str, Any]]:
+    if winreg is None:
+        return False, 400, {"error": "Windows Registry is unavailable."}
+    if not app_id or ".." in app_id or _is_excluded_startup_entry(app_id, app_id):
+        return False, 400, {"error": "Invalid app identifier."}
+    sub_path = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
+    if non_packaged:
+        sub_path += r"\NonPackaged"
+    full_path = f"{sub_path}\\{app_id}"
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, full_path, 0, winreg.KEY_SET_VALUE) as k:
+            winreg.SetValueEx(k, "Value", 0, winreg.REG_SZ, "Allow" if allow else "Deny")
+        state = "enabled" if allow else "disabled"
+        return True, 200, {"ok": True, "message": f"Microphone {state} for {_friendly_win_cap_name(app_id, non_packaged)}."}
+    except OSError as exc:
+        return False, 500, {"error": f"Could not update microphone permission: {exc}"}
+
+
+def toggle_global_mic(allow: bool) -> tuple[bool, int, dict[str, Any]]:
+    if winreg is None:
+        return False, 400, {"error": "Windows Registry is unavailable."}
+    path = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
+    try:
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_SET_VALUE) as k:
+            winreg.SetValueEx(k, "Value", 0, winreg.REG_SZ, "Allow" if allow else "Deny")
+        return True, 200, {"ok": True, "allowed": allow, "message": f"Microphone access {'enabled' if allow else 'disabled'} for all apps."}
+    except OSError as exc:
+        return False, 500, {"error": f"Could not update global microphone setting: {exc}"}
+
+
 def get_privacy_status() -> dict[str, Any]:
     cam_apps = _read_win_consent_store("webcam")
     mic_apps = _read_win_consent_store("microphone")
     for c in cam_apps:
         c["device"] = "camera"
+    for m in mic_apps:
+        m["device"] = "microphone"
     cam_active = [x for x in cam_apps if x["active"]]
     mic_active = [x for x in mic_apps if x["active"]]
     return {
@@ -4099,6 +4142,7 @@ def get_privacy_status() -> dict[str, Any]:
         "camera_count": len(cam_active),
         "mic_count": len(mic_active),
         "global_camera_allowed": _is_global_win_camera_allowed(),
+        "global_mic_allowed": _is_global_win_mic_allowed(),
     }
 
 
@@ -5437,6 +5481,18 @@ class BonjohrWinHandler(BaseHTTPRequestHandler):
             self.send_json(payload, status=code)
         elif path == "/api/protection/camera-global":
             ok, code, payload = toggle_global_camera(bool(body.get("allow", False)))
+            self.send_json(payload, status=code)
+
+        elif path == "/api/protection/mic-toggle":
+            ok, code, payload = toggle_mic_permission(
+                str(body.get("app_id", "")),
+                bool(body.get("allow", False)),
+                bool(body.get("non_packaged", False)),
+            )
+            self.send_json(payload, status=code)
+
+        elif path == "/api/protection/mic-global":
+            ok, code, payload = toggle_global_mic(bool(body.get("allow", False)))
             self.send_json(payload, status=code)
         elif path == "/api/storage/analyze":
             self.send_json(analyze_storage(str(body.get("path", ""))))
