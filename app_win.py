@@ -3743,22 +3743,56 @@ def _delete_vpn_creds(filename: str) -> None:
         pass
 
 
+def _find_wireguard_exe() -> str | None:
+    p = shutil.which("wireguard")
+    if p:
+        return p
+    for cand in (
+        r"C:\Program Files\WireGuard\wireguard.exe",
+        r"C:\Program Files (x86)\WireGuard\wireguard.exe",
+    ):
+        if Path(cand).is_file():
+            return cand
+    return None
+
+
+def _is_wg_tunnel_active(stem: str) -> bool:
+    rc, out, _ = run_cmd(["sc", "query", f"WireGuardTunnel${stem}"], timeout=4)
+    return rc == 0 and "RUNNING" in (out or "").upper()
+
+
+def _stop_all_win_wg_tunnels() -> None:
+    exe = _find_wireguard_exe()
+    if not exe or not VPN_DIR.is_dir():
+        return
+    for fp in VPN_DIR.iterdir():
+        if fp.is_file() and fp.suffix.lower() == ".conf":
+            if _is_wg_tunnel_active(fp.stem):
+                run_cmd([exe, "/uninstalltunnelservice", fp.stem], timeout=12)
+
+
 def _list_saved_win_vpn_profiles() -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     if VPN_DIR.is_dir():
         for fp in sorted(VPN_DIR.iterdir()):
             if fp.is_file() and fp.suffix.lower() in (".ovpn", ".conf"):
+                is_ovpn = fp.suffix.lower() == ".ovpn"
                 needs_auth = False
-                if fp.suffix.lower() == ".ovpn" and not fp.stem.startswith("Bonjohr-VPNGate-"):
+                if is_ovpn and not fp.stem.startswith("Bonjohr-VPNGate-"):
                     try:
                         needs_auth = bool(re.search(r"^\s*auth-user-pass\b", fp.read_text(encoding="utf-8", errors="ignore"), re.M | re.I))
                     except OSError:
                         pass
+                active = (
+                    bool(_vpn_active_proc and _vpn_active_proc.poll() is None and _vpn_active_name == fp.stem)
+                    if is_ovpn
+                    else _is_wg_tunnel_active(fp.stem)
+                )
                 items.append({
                     "uuid": str(fp.name),
                     "name": fp.stem,
-                    "type": "openvpn" if fp.suffix.lower() == ".ovpn" else "wireguard",
-                    "active": bool(_vpn_active_proc and _vpn_active_proc.poll() is None and _vpn_active_name == fp.stem),
+                    "type": "openvpn" if is_ovpn else "wireguard",
+                    "active": active,
                     "is_vpngate": fp.stem.startswith("Bonjohr-VPNGate-"),
                     "needs_auth": needs_auth,
                     "has_saved_creds": _has_saved_vpn_creds(fp.name),
@@ -3828,7 +3862,7 @@ def get_vpn_status() -> dict[str, Any]:
         "clis": clis,
         "nm_available": False,
         "ovpn_available": bool(_find_openvpn_exe()),
-        "wg_available": bool(shutil.which("wireguard")),
+        "wg_available": bool(_find_wireguard_exe()),
     }
 
 
@@ -4050,6 +4084,42 @@ def execute_install_openvpn_job(job_id: str) -> None:
         finish_job(job_id, "error", {"installed": False, "exit_code": rc})
 
 
+def _start_win_wg_job(job_id: str, conf_path: Path, stem: str) -> None:
+    exe = _find_wireguard_exe()
+    if not exe:
+        if not shutil.which("winget"):
+            append_job_log(job_id, "ERROR: WireGuard is not installed and winget is unavailable.")
+            finish_job(job_id, "error")
+            return
+        append_job_log(job_id, "WireGuard engine not found — installing official WireGuard automatically...")
+        run_cmd_streaming(
+            job_id,
+            [
+                "winget", "install", "--exact", "--id", "WireGuard.WireGuard",
+                "--silent", "--accept-package-agreements", "--accept-source-agreements",
+                "--disable-interactivity",
+            ],
+            timeout=120,
+        )
+        exe = _find_wireguard_exe()
+        if not exe:
+            append_job_log(job_id, "ERROR: WireGuard installation failed. Check Activity Log.")
+            finish_job(job_id, "error")
+            return
+    _stop_win_ovpn_proc()
+    _stop_all_win_wg_tunnels()
+    append_job_log(job_id, f"Starting WireGuard tunnel for {stem}...")
+    rc = run_cmd_streaming(job_id, [exe, "/installtunnelservice", str(conf_path)], timeout=25)
+    time.sleep(1.5)
+    if rc == 0 and _is_wg_tunnel_active(stem):
+        _invalidate_vpn_cache()
+        append_job_log(job_id, f"WireGuard connected: {stem}")
+        finish_job(job_id, "done")
+    else:
+        append_job_log(job_id, f"WireGuard tunnel did not start (rc={rc}). Check your .conf file.")
+        finish_job(job_id, "error")
+
+
 def execute_vpn_connect_job(job_id: str, mode: str, profile_uuid: str = "", cli: str = "", country: str = "", username: str = "", password: str = "", save_creds: bool = False) -> None:
     if mode == "nm":
         fp = (VPN_DIR / Path(profile_uuid).name).resolve()
@@ -4062,8 +4132,7 @@ def execute_vpn_connect_job(job_id: str, mode: str, profile_uuid: str = "", cli:
                 username, password = _load_vpn_creds(fp.name)
             _start_win_ovpn_job(job_id, fp, fp.stem, username=username, password=password, save_creds=save_creds)
         else:
-            append_job_log(job_id, f"Saved WireGuard config at {fp}. Import it in the WireGuard app to connect.")
-            finish_job(job_id, "done")
+            _start_win_wg_job(job_id, fp, fp.stem)
         return
     if mode == "cli":
         if cli == "nordvpn" and shutil.which("nordvpn"):
@@ -4103,6 +4172,7 @@ def execute_vpn_disconnect_job(job_id: str, cli: str = "") -> None:
         finish_job(job_id, "done" if rc == 0 else "error")
         return
     _stop_win_ovpn_proc()
+    _stop_all_win_wg_tunnels()
     for c in _detect_vpn_clis():
         if c["connected"] and c["id"] in ("nordvpn", "warp-cli", "mullvad"):
             run_cmd_streaming(job_id, [c["id"], "disconnect"], timeout=30)
