@@ -59,16 +59,16 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = (BASE_DIR / "web").resolve()
 AUTH_TOKEN = secrets.token_urlsafe(24)
 
-APP_VERSION = "1.9.3"
-APP_VERSION_LABEL = "1.9.3"
+APP_VERSION = "1.9.4"
+APP_VERSION_LABEL = "1.9.4"
 DEFAULT_GITHUB_REPO = "Mazen-bonjohr/bonjohr-optimizer"
 APP_CHANGELOG = [
+    "Bundled official WireGuard & OpenVPN MSI installers in Windows release ZIP (tools\\vpn\\) for instant offline one-click setup",
+    "Added integrated Windows WireGuard (.conf) tunnel connect/disconnect, DPAPI-encrypted Remember Login for OpenVPN, and native Windows OpenFileDialog VPN import",
+    "Fixed ModuleNotFoundError 'core' on embedded Python 3.12 by adding script dir to sys.path automatically",
+    "Moved Unnecessary Windows Apps into a tab next to Apps (installed apps sorted first) & fixed pollJob button freeze on errors",
     "Added shared core/ package: rotating app.log (1 MB), auto-restarting safe daemon supervisor, BoostLog, TTLCache, and constant-time SHA-256 verification",
-    "Added strict /api/ route-parity check (67 shared routes) and Windows CI smoke test with embedded Python 3.12",
-    "Added Benchmark Snapshot (/api/benchmark/snapshot), quiet Health Alerts (/api/health/alerts), Pause Wallpaper Engine while gaming, custom Auto Game Mode skip/extra lists, and CLI hotkey flags (--boost, --trim-ram)",
-    "Added nvml.dll ctypes GPU & per-process telemetry on Windows (with nvidia-smi fallback) and raised CPU WMI cache TTL to 15s (PowerShell kept for WMI temps/clocks)",
-    "Added Auto Game Mode (desktop Windows auto-adds/uses Ultimate Performance, skips laptops, never falls back to High Performance, and never reverts Ultimate/Performance plans)",
-    "Minimize to tray closes Chrome on Linux (~700 MB RAM freed), with NVML ctypes + /proc reader (~41x faster warm stats) and Startup Apps inside App Manager",
+    "Added strict /api/ route-parity check (69 shared routes) and Windows CI smoke test with embedded Python 3.12",
 ]
 
 LOCALAPPDATA = Path(os.environ.get("LOCALAPPDATA") or (HOME / "AppData" / "Local"))
@@ -4039,11 +4039,26 @@ def execute_vpngate_connect_job(job_id: str, server_id: str) -> None:
     _start_win_ovpn_job(job_id, ovpn_path, profile_name)
 
 
+def _find_bundled_vpn_msi(filename: str) -> Path | None:
+    cand = BASE_DIR / "tools" / "vpn" / filename
+    return cand if cand.is_file() and cand.stat().st_size > 100_000 else None
+
+
 def execute_install_openvpn_job(job_id: str) -> None:
     if _find_openvpn_exe():
         append_job_log(job_id, "OpenVPN is already installed!")
         finish_job(job_id, "done", {"installed": True})
         return
+    bundled_msi = _find_bundled_vpn_msi("openvpn-amd64.msi")
+    if bundled_msi:
+        append_job_log(job_id, f"Installing bundled OpenVPN ({bundled_msi.name}) offline...")
+        rc = run_cmd_streaming(job_id, ["msiexec", "/i", str(bundled_msi), "/qn", "/norestart"], timeout=180)
+        if _find_openvpn_exe():
+            _invalidate_vpn_cache()
+            append_job_log(job_id, "\nOpenVPN installed and ready! You can connect now.")
+            finish_job(job_id, "done", {"installed": True})
+            return
+        append_job_log(job_id, f"Bundled MSI exited with {rc}; falling back to winget...")
     if not shutil.which("winget"):
         append_job_log(job_id, "ERROR: winget is not available on this Windows PC.")
         finish_job(job_id, "error", {"installed": False})
@@ -4091,21 +4106,27 @@ def execute_install_openvpn_job(job_id: str) -> None:
 def _start_win_wg_job(job_id: str, conf_path: Path, stem: str) -> None:
     exe = _find_wireguard_exe()
     if not exe:
-        if not shutil.which("winget"):
-            append_job_log(job_id, "ERROR: WireGuard is not installed and winget is unavailable.")
-            finish_job(job_id, "error")
-            return
-        append_job_log(job_id, "WireGuard engine not found — installing official WireGuard automatically...")
-        run_cmd_streaming(
-            job_id,
-            [
-                "winget", "install", "--exact", "--id", "WireGuard.WireGuard",
-                "--silent", "--accept-package-agreements", "--accept-source-agreements",
-                "--disable-interactivity",
-            ],
-            timeout=120,
-        )
-        exe = _find_wireguard_exe()
+        bundled_msi = _find_bundled_vpn_msi("wireguard-amd64.msi")
+        if bundled_msi:
+            append_job_log(job_id, f"Installing bundled WireGuard ({bundled_msi.name}) offline...")
+            run_cmd_streaming(job_id, ["msiexec", "/i", str(bundled_msi), "/qn", "/norestart"], timeout=120)
+            exe = _find_wireguard_exe()
+        if not exe:
+            if not shutil.which("winget"):
+                append_job_log(job_id, "ERROR: WireGuard is not installed and winget is unavailable.")
+                finish_job(job_id, "error")
+                return
+            append_job_log(job_id, "WireGuard engine not found — installing official WireGuard automatically...")
+            run_cmd_streaming(
+                job_id,
+                [
+                    "winget", "install", "--exact", "--id", "WireGuard.WireGuard",
+                    "--silent", "--accept-package-agreements", "--accept-source-agreements",
+                    "--disable-interactivity",
+                ],
+                timeout=120,
+            )
+            exe = _find_wireguard_exe()
         if not exe:
             append_job_log(job_id, "ERROR: WireGuard installation failed. Check Activity Log.")
             finish_job(job_id, "error")

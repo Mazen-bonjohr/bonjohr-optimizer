@@ -71,6 +71,18 @@ jobs:
           if (Test-Path "core") { Copy-Item "core" -Destination (Join-Path $stage "core") -Recurse -Force }
           if (Test-Path "tools") { Copy-Item "tools" -Destination (Join-Path $stage "tools") -Recurse -Force }
 
+          # Bundle official signed WireGuard & OpenVPN MSI installers so friends install offline (bypasses ISP blocks on openvpn.org)
+          $vpnTools = Join-Path $stage "tools\vpn"
+          New-Item -ItemType Directory -Force -Path $vpnTools | Out-Null
+          try {
+            Invoke-WebRequest -Uri "https://download.wireguard.com/windows-client/wireguard-amd64-1.1.1.msi" -OutFile (Join-Path $vpnTools "wireguard-amd64.msi") -UseBasicParsing -TimeoutSec 60
+            Write-Host "Bundled wireguard-amd64.msi"
+          } catch { Write-Warning "Could not bundle WireGuard MSI: $_" }
+          try {
+            Invoke-WebRequest -Uri "https://swupdate.openvpn.org/community/releases/OpenVPN-2.7.10-I001-amd64.msi" -OutFile (Join-Path $vpnTools "openvpn-amd64.msi") -UseBasicParsing -TimeoutSec 60
+            Write-Host "Bundled openvpn-amd64.msi"
+          } catch { Write-Warning "Could not bundle OpenVPN MSI: $_" }
+
           # Ensure embedded Python adds app dir automatically via app_win.py (no manual sys.path hack)
           Push-Location $stage
           & (Join-Path $rt "python.exe") -c "import importlib.util, pathlib; p = pathlib.Path('app_win.py').resolve(); spec = importlib.util.spec_from_file_location('app_win', p); mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); s = mod.get_stats(); assert 'cpu_pct' in s and 'memory' in s and 'auto_game_mode_active' in s; print('Windows smoke test OK | laptop:', mod._is_laptop_win(), '| alerts:', len(mod._get_health_alerts()))"

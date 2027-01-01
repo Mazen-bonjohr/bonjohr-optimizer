@@ -48,16 +48,16 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = (BASE_DIR / "web").resolve()
 AUTH_TOKEN = secrets.token_urlsafe(24)
 
-APP_VERSION = "1.9.3"
-APP_VERSION_LABEL = "1.9.3"
+APP_VERSION = "1.9.4"
+APP_VERSION_LABEL = "1.9.4"
 DEFAULT_GITHUB_REPO = "Mazen-bonjohr/bonjohr-optimizer"
 APP_CHANGELOG = [
+    "Bundled official WireGuard & OpenVPN MSI installers in Windows release ZIP (tools\\vpn\\) for instant offline one-click setup",
+    "Added integrated Windows WireGuard (.conf) tunnel connect/disconnect, DPAPI-encrypted Remember Login for OpenVPN, and native Windows OpenFileDialog VPN import",
+    "Fixed ModuleNotFoundError 'core' on embedded Python 3.12 by adding script dir to sys.path automatically",
+    "Moved Unnecessary Windows Apps into a tab next to Apps (installed apps sorted first) & fixed pollJob button freeze on errors",
     "Added shared core/ package: rotating app.log (1 MB), auto-restarting safe daemon supervisor, BoostLog, TTLCache, and constant-time SHA-256 verification",
-    "Added strict /api/ route-parity check (67 shared routes) and Windows CI smoke test with embedded Python 3.12",
-    "Added Benchmark Snapshot (/api/benchmark/snapshot), quiet Health Alerts (/api/health/alerts), Pause Wallpaper Engine while gaming, custom Auto Game Mode skip/extra lists, and CLI hotkey flags (--boost, --trim-ram)",
-    "Added nvml.dll ctypes GPU & per-process telemetry on Windows (with nvidia-smi fallback) and raised CPU WMI cache TTL to 15s (PowerShell kept for WMI temps/clocks)",
-    "Added Auto Game Mode (desktop Windows auto-adds/uses Ultimate Performance, skips laptops, never falls back to High Performance, and never reverts Ultimate/Performance plans)",
-    "Minimize to tray closes Chrome on Linux (~700 MB RAM freed), with NVML ctypes + /proc reader (~41x faster warm stats) and Startup Apps inside App Manager",
+    "Added strict /api/ route-parity check (69 shared routes) and Windows CI smoke test with embedded Python 3.12",
 ]
 
 APP_CFG_PATH = HOME / ".config" / "bonjohr-optimizer" / "settings.json"
