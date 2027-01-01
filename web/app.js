@@ -920,6 +920,8 @@ function renderWinBloat() {
   const chip = document.getElementById("winBloatChip");
   if (!host) return;
   const installedCount = winBloatItems.filter((x) => x.installed).length;
+  const cntBadge = document.getElementById("countBloat");
+  if (cntBadge) cntBadge.textContent = String(installedCount);
   if (chip) chip.textContent = `${installedCount} installed · ${winBloatItems.length - installedCount} removed`;
   if (!winBloatItems.length) {
     host.innerHTML = `<div class="muted">No optional Windows apps found.</div>`;
@@ -2042,7 +2044,15 @@ document.querySelectorAll("#view-apps [data-app-tab]").forEach((tab) =>
   tab.addEventListener("click", () => {
     currentAppTab = tab.dataset.appTab;
     document.querySelectorAll("#view-apps [data-app-tab]").forEach((t) => t.classList.toggle("active", t === tab));
-    renderApps();
+    const isBloat = currentAppTab === "bloat";
+    document.getElementById("appsTableWrap")?.classList.toggle("hidden", isBloat);
+    document.getElementById("appsSearchControls")?.classList.toggle("hidden", isBloat);
+    document.getElementById("winBloatPane")?.classList.toggle("hidden", !isBloat);
+    if (isBloat) {
+      if (!winBloatItems.length) loadWinBloat();
+    } else {
+      renderApps();
+    }
   })
 );
 
@@ -2829,9 +2839,9 @@ function applyPlatformMeta(meta) {
   const repCard = document.getElementById("winRepairCard");
   if (repCard) repCard.classList.remove("hidden");
 
-  // Windows-only Bloatware Remover section inside App Remove
-  const bloatCard = document.getElementById("winBloatCard");
-  if (bloatCard) bloatCard.classList.remove("hidden");
+  // Windows-only Bloatware Remover tab inside App Remove (right next to Apps)
+  const bloatTab = document.querySelector('[data-app-tab="bloat"]');
+  if (bloatTab) bloatTab.classList.remove("hidden");
 
   // Startup Apps (Add App now supported on both Windows and Linux!)
   setText("#startupAppsCard .card-head .hint", meta.startup_sub);
