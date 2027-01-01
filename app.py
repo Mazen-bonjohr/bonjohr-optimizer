@@ -22,6 +22,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import sys
 import threading
 import time
 import urllib.parse
@@ -31,6 +32,10 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+
+_BASE_DIR_STR = str(Path(__file__).resolve().parent)
+if _BASE_DIR_STR not in sys.path:
+    sys.path.insert(0, _BASE_DIR_STR)
 
 from core.runtime import (
     BoostLog,

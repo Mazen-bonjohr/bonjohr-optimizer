@@ -71,9 +71,9 @@ jobs:
           if (Test-Path "core") { Copy-Item "core" -Destination (Join-Path $stage "core") -Recurse -Force }
           if (Test-Path "tools") { Copy-Item "tools" -Destination (Join-Path $stage "tools") -Recurse -Force }
 
-          # Smoke test app_win.py & shared core on Windows before publishing release
+          # Ensure embedded Python adds app dir automatically via app_win.py (no manual sys.path hack)
           Push-Location $stage
-          & (Join-Path $rt "python.exe") -c "import sys; sys.path.insert(0, '.'); import core.runtime, app_win; s = app_win.get_stats(); assert 'cpu_pct' in s and 'memory' in s and 'auto_game_mode_active' in s; print('Windows smoke test OK | laptop:', app_win._is_laptop_win(), '| alerts:', len(app_win._get_health_alerts()))"
+          & (Join-Path $rt "python.exe") -c "import importlib.util, pathlib; p = pathlib.Path('app_win.py').resolve(); spec = importlib.util.spec_from_file_location('app_win', p); mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); s = mod.get_stats(); assert 'cpu_pct' in s and 'memory' in s and 'auto_game_mode_active' in s; print('Windows smoke test OK | laptop:', mod._is_laptop_win(), '| alerts:', len(mod._get_health_alerts()))"
           Pop-Location
 
           # Create release zip

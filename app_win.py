@@ -21,6 +21,7 @@ import socket
 import string
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -32,6 +33,11 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+
+# Python 3.12 Embeddable ignores the script directory in sys.path because of python312._pth
+_BASE_DIR_STR = str(Path(__file__).resolve().parent)
+if _BASE_DIR_STR not in sys.path:
+    sys.path.insert(0, _BASE_DIR_STR)
 
 from core.runtime import (
     BoostLog,
