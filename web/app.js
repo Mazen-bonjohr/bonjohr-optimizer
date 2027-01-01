@@ -3429,12 +3429,14 @@ async function loadDnsStatus() {
 // VPN & Country Switcher
 let _vpnGateServers = [];
 let _vpnGateLoaded = false;
+let _vpnOvpnAvailable = true;
 
 async function loadVpnStatus() {
   const chip = document.getElementById("vpnStatusChip");
   const btnDis = document.getElementById("btnVpnDisconnect");
   try {
     const s = await api("/api/vpn/status");
+    _vpnOvpnAvailable = s.ovpn_available !== false;
     const ipPart = s.public_ip ? `${s.public_ip}${s.country_code ? ` · ${s.country_code}` : ""}` : "";
     if (chip) {
       if (s.connected) {
@@ -3689,6 +3691,10 @@ document.getElementById("vpnCard")?.addEventListener("click", async (e) => {
   }
   const nmBtn = e.target.closest("[data-vpn-nm-connect]");
   if (nmBtn) {
+    if (window.__platformMeta?.platform === "windows" && !_vpnOvpnAvailable && String(nmBtn.dataset.vpnNmConnect || "").toLowerCase().endsWith(".ovpn")) {
+      toast("OpenVPN is not installed. Run: winget install OpenVPNTechnologies.OpenVPN", "err");
+      return;
+    }
     if (nmBtn.dataset.vpnNmAuth === "1") {
       openVpnAuthModal(nmBtn.dataset.vpnNmConnect, nmBtn.dataset.vpnNmName);
       return;

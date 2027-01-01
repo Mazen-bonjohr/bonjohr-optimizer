@@ -3822,7 +3822,7 @@ def _start_win_ovpn_job(job_id: str, ovpn_path: Path, label: str, username: str 
     _stop_win_ovpn_proc()
     auth_file = ""
     try:
-        cmd = [exe, "--config", str(ovpn_path)]
+        cmd = [exe, "--config", str(ovpn_path), "--auth-nocache", "--auth-retry", "none"]
         if username or password:
             if any(c in username for c in ("\n", "\r", "\x00")) or any(c in password for c in ("\n", "\r", "\x00")):
                 append_job_log(job_id, "ERROR: Invalid characters in username or password.")
@@ -3841,16 +3841,44 @@ def _start_win_ovpn_job(job_id: str, ovpn_path: Path, label: str, username: str 
         )
         _vpn_active_proc = proc
         _vpn_active_name = label
-        time.sleep(3.5)
+
+        lines: list[str] = []
+        state = {"connected": False, "auth_failed": False}
+        ready_evt = threading.Event()
+
+        def _drain() -> None:
+            if not proc.stdout:
+                return
+            for ln in proc.stdout:
+                s = ln.rstrip()
+                lines.append(s)
+                if len(lines) > 80:
+                    del lines[:20]
+                low = s.lower()
+                if "initialization sequence completed" in low:
+                    state["connected"] = True
+                    ready_evt.set()
+                elif "auth_failed" in low or "auth-failure" in low:
+                    state["auth_failed"] = True
+                    ready_evt.set()
+            ready_evt.set()
+
+        threading.Thread(target=_drain, daemon=True).start()
+        ready_evt.wait(15.0)
+
+        if state["auth_failed"]:
+            _stop_win_ovpn_proc()
+            append_job_log(job_id, "ERROR: Authentication failed. For Proton VPN, use your OpenVPN / IKEv2 username & password from account.proton.com → Account (NOT your email/login password).")
+            finish_job(job_id, "error")
+            return
         if proc.poll() is not None:
-            out = proc.stdout.read() if proc.stdout else ""
-            append_job_log(job_id, out[-1500:] if out else "OpenVPN exited immediately.")
+            append_job_log(job_id, "\n".join(lines[-25:]) if lines else "OpenVPN exited immediately.")
             _vpn_active_proc = None
             _vpn_active_name = ""
             finish_job(job_id, "error")
             return
         _invalidate_vpn_cache()
-        append_job_log(job_id, f"OpenVPN started for {label}.")
+        append_job_log(job_id, f"OpenVPN {'connected' if state['connected'] else 'started'} for {label}.")
         finish_job(job_id, "done")
     except Exception as exc:
         append_job_log(job_id, f"ERROR: {exc}")
