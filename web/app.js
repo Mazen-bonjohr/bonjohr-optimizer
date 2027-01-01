@@ -927,7 +927,8 @@ function renderWinBloat() {
     host.innerHTML = `<div class="muted">No optional Windows apps found.</div>`;
     return;
   }
-  host.innerHTML = winBloatItems
+  const sorted = [...winBloatItems].sort((a, b) => Number(Boolean(b.installed)) - Number(Boolean(a.installed)));
+  host.innerHTML = sorted
     .map((it) => {
       const busy = removingBloatIds.has(it.id);
       return `<label class="dr-item" style="align-items:center">
