@@ -141,6 +141,12 @@ if command -v flatpak >/dev/null 2>&1 && flatpak info com.google.Chrome >/dev/nu
     --app="$URL" \
     --window-size="${WIN_W},${WIN_H}" \
     --window-position="${POS_X},${POS_Y}" \
+    --disable-extensions \
+    --disable-background-networking \
+    --disable-sync \
+    --disable-default-apps \
+    --process-per-site \
+    --js-flags=--max-old-space-size=128 \
     --no-first-run \
     --no-default-browser-check
 else

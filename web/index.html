@@ -77,11 +77,6 @@
             <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8l-9-5-9 5 9 5 9-5z"/><path d="M3 8v8l9 5 9-5V8"/><path d="M12 13v8"/></svg>
           </span> App Manager <span class="nav-badge hidden" id="navUpdateBadge">0</span>
         </button>
-        <button class="nav-item" data-view="startup">
-          <span class="nav-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></svg>
-          </span> Startup Apps
-        </button>
         <button class="nav-item" data-view="tweaks">
           <span class="nav-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="6" x2="20" y2="6"/><circle cx="9" cy="6" r="2"/><line x1="4" y1="12" x2="20" y2="12"/><circle cx="15" cy="12" r="2"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="11" cy="18" r="2"/></svg>
@@ -110,6 +105,7 @@
           <p class="subtitle" id="viewSubtitle">Live Bazzite performance &amp; health telemetry</p>
         </div>
         <div class="topbar-badges">
+          <span class="badge hidden" id="badgeGameMode" style="border-color:rgba(16,185,129,.45);color:#6ee7b7">Game Mode</span>
           <span class="badge" id="badgeUptime">Uptime: —</span>
           <span class="badge" id="badgeSb">Secure Boot: —</span>
           <span class="badge live-dot"><i></i>Live</span>
@@ -499,6 +495,7 @@
 
       <!-- PROTECTION -->
       <section class="view" id="view-protection">
+        <div id="protSec-security">
         <div class="card">
           <div class="card-head">
             <div>
@@ -594,6 +591,7 @@
             <div class="btn-row">
               <span class="chip" id="privCamChip">Camera: —</span>
               <span class="chip" id="privMicChip">Mic: —</span>
+              <button class="btn-danger btn-xs" id="btnCamGlobalToggle" style="padding:7px 12px;font-size:12px">Disable Camera</button>
               <button class="btn-secondary" id="btnPrivRefresh">Refresh</button>
             </div>
           </div>
@@ -608,17 +606,19 @@
             <table class="apps-table">
               <thead>
                 <tr>
-                  <th style="width:32%">App / Process</th>
-                  <th style="width:16%">Device</th>
-                  <th style="width:16%">Status</th>
-                  <th style="width:36%">Details / Last Used</th>
+                  <th style="width:28%">App / Process</th>
+                  <th style="width:14%">Device</th>
+                  <th style="width:14%">Status</th>
+                  <th style="width:28%">Last Used</th>
+                  <th style="width:16%;text-align:right">Permission</th>
                 </tr>
               </thead>
               <tbody id="privBody">
-                <tr><td colspan="4" class="muted">Scanning camera &amp; microphone activity…</td></tr>
+                <tr><td colspan="5" class="muted">Scanning camera &amp; microphone activity…</td></tr>
               </tbody>
             </table>
           </div>
+        </div>
         </div>
       </section>
 
@@ -695,6 +695,7 @@
           <button class="tab active" data-app-section="remove">App Remove</button>
           <button class="tab" data-app-section="update">App Update <span id="tabUpdateCount" class="hidden"></span></button>
           <button class="tab" data-app-section="essentials">Essentials</button>
+          <button class="tab" data-app-section="startup">Startup Apps</button>
         </div>
 
         <div class="st-panel active" id="appSec-remove">
@@ -811,24 +812,23 @@
             </div>
           </div>
         </div>
-      </section>
 
-      <!-- STARTUP APPS -->
-      <section class="view" id="view-startup">
-        <div class="card">
-          <div class="card-head">
-            <div>
-              <h2>Startup Apps</h2>
-              <p class="hint no-margin">Manage apps that launch automatically when you log in (<code>~/.config/autostart</code>).</p>
+        <div class="st-panel" id="appSec-startup">
+          <div class="card" id="startupAppsCard">
+            <div class="card-head">
+              <div>
+                <h2>Startup Apps</h2>
+                <p class="hint no-margin">Manage apps that launch automatically when you log in (<code>~/.config/autostart</code>).</p>
+              </div>
+              <div class="btn-row">
+                <span class="chip" id="startupCount">0 apps</span>
+                <button class="btn-secondary" id="btnRefreshStartup">Refresh</button>
+                <button class="btn-primary" id="btnOpenAddStartup">+ Add App</button>
+              </div>
             </div>
-            <div class="btn-row">
-              <span class="chip" id="startupCount">0 apps</span>
-              <button class="btn-secondary" id="btnRefreshStartup">Refresh</button>
-              <button class="btn-primary" id="btnOpenAddStartup">+ Add App</button>
+            <div class="startup-list" id="startupList">
+              <div class="muted">Loading startup apps…</div>
             </div>
-          </div>
-          <div class="startup-list" id="startupList">
-            <div class="muted">Loading startup apps…</div>
           </div>
         </div>
       </section>
@@ -1116,6 +1116,16 @@
                 </div>
                 <label class="switch" aria-label="Toggle Close to System Tray">
                   <input type="checkbox" id="setCloseToTray" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+              <div class="setting-row toggle-row">
+                <div>
+                  <strong>Auto Game Mode</strong>
+                  <span>Automatically boost power plan when a game launches. Keeps Ultimate / Performance plans untouched and never reverts them.</span>
+                </div>
+                <label class="switch" aria-label="Toggle Auto Game Mode">
+                  <input type="checkbox" id="setAutoGameMode" />
                   <span class="slider"></span>
                 </label>
               </div>

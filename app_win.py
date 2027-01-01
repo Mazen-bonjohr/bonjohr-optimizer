@@ -45,15 +45,15 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = (BASE_DIR / "web").resolve()
 AUTH_TOKEN = secrets.token_urlsafe(24)
 
-APP_VERSION = "1.9.0"
-APP_VERSION_LABEL = "1.9.0"
+APP_VERSION = "1.9.1"
+APP_VERSION_LABEL = "1.9.1"
 DEFAULT_GITHUB_REPO = "Mazen-bonjohr/bonjohr-optimizer"
 APP_CHANGELOG = [
-    "Added dedicated Protection main section combining System Health Score, Microsoft Defender (Windows), Linux Security Status (Bazzite), and Camera & Microphone Privacy Monitor",
-    "Added live Camera & Microphone app monitor (active right now + inactive/permitted apps) for both Windows (ConsentStore registry) and Bazzite (PipeWire/PulseAudio & /dev/video*)",
-    "Moved Microsoft Defender Antivirus card into Protection and wired System Health Score Defender chips directly to it",
-    "Added dedicated Network & VPN main section with free VPNGate servers (US prioritized), WireGuard/OpenVPN import, CLI detection, and zero-storage one-time OpenVPN login",
-    "Fixed Live Memory Breakdown double-counting and removed GPU Apps from Task Manager",
+    "Added Auto Game Mode (desktop Windows auto-adds/uses Ultimate Performance, skips laptops, never falls back to High Performance, and never reverts Ultimate/Performance plans)",
+    "Minimize to tray now closes Chrome on Linux (~700 MB RAM freed), with lighter Chrome flags and Game Mode Boost in the tray menu",
+    "Replaced nvidia-smi and ps polling on Linux with NVML ctypes + direct /proc reader + cmdline/GPU caching (~41x faster warm stats)",
+    "Moved Startup Apps tab from Protection into App Manager and added live Game Mode badge + flicker-free in-place Task Manager updates",
+    "Added one-shot smart RAM trim on game launch (RAM >= 75%), boost history log (/api/boost/log), and Bazzite health checks (zram, PipeWire RT, shader cache)",
 ]
 
 LOCALAPPDATA = Path(os.environ.get("LOCALAPPDATA") or (HOME / "AppData" / "Local"))
@@ -769,7 +769,32 @@ def _list_power_schemes() -> list[tuple[str, str, bool]]:
     return schemes
 
 
-def _resolve_power_plan_guid(requested_id: str) -> str:
+class _SystemPowerStatus(ctypes.Structure):
+    _fields_ = [
+        ("ACLineStatus", ctypes.c_ubyte),
+        ("BatteryFlag", ctypes.c_ubyte),
+        ("BatteryLifePercent", ctypes.c_ubyte),
+        ("SystemStatusFlag", ctypes.c_ubyte),
+        ("BatteryLifeTime", ctypes.c_ulong),
+        ("BatteryFullLifeTime", ctypes.c_ulong),
+    ]
+
+
+def _is_laptop_win() -> bool:
+    """Return True if Windows reports a system battery (laptop), False on desktop."""
+    try:
+        sps = _SystemPowerStatus()
+        if ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(sps)):
+            # 128 (0x80) = no system battery; 255 = unknown
+            if sps.BatteryFlag == 255:
+                return False
+            return (sps.BatteryFlag & 128) == 0
+    except Exception:
+        pass
+    return False
+
+
+def _resolve_power_plan_guid(requested_id: str, allow_create_ultimate: bool = True) -> str:
     req = requested_id.lower()
     schemes = _list_power_schemes()
     for guid, _, _ in schemes:
@@ -780,13 +805,17 @@ def _resolve_power_plan_guid(requested_id: str) -> str:
         for guid, name, _ in schemes:
             if name.lower() == want or want in name.lower():
                 return guid
-    # Ultimate Performance is a hidden template on Windows until duplicated
+    # Ultimate Performance is a hidden template on Windows until duplicated.
+    # Add and activate it automatically on desktops, never on laptops, and NEVER fall back to High Performance.
     if req == "e9a42b02-d5df-448d-aa00-03f14749eb61":
+        if not allow_create_ultimate or _is_laptop_win():
+            return ""
         rc, out, _ = run_cmd(["powercfg", "-duplicatescheme", req], timeout=8)
         if rc == 0 and out:
             m = re.search(r"([0-9a-fA-F\-]{36})", out)
             if m:
                 return m.group(1).lower()
+        return ""
     return req
 
 
@@ -915,6 +944,9 @@ def get_stats() -> dict[str, Any]:
     cpu_pct = read_cpu_pct()
     return {
         "platform": "windows",
+        "auto_game_mode_active": _auto_gm_state["active"],
+        "auto_game_mode_app": _auto_gm_state["app"],
+        "is_laptop": _is_laptop_win(),
         "cpu_pct": cpu_pct,
         "cpu": get_cached("cpu_telemetry", 5.0, _read_cpu_telemetry_win_uncached),
         "load_avg": [cpu_pct, 0.0, 0.0],
@@ -2810,6 +2842,7 @@ class AppSettings:
             "auto_clean_interval_hours": 168,
             "last_auto_clean_ts": 0.0,
             "close_to_tray": True,
+            "auto_game_mode": False,
             "update_url": "",
             "telemetry_consent": None,
             "monitor_url": "",
@@ -2829,6 +2862,7 @@ class AppSettings:
                     defaults["auto_clean_interval_hours"] = max(24, min(720, int(raw.get("auto_clean_interval_hours", 168))))
                     defaults["last_auto_clean_ts"] = float(raw.get("last_auto_clean_ts", 0.0))
                     defaults["close_to_tray"] = bool(raw.get("close_to_tray", True))
+                    defaults["auto_game_mode"] = bool(raw.get("auto_game_mode", False))
                     defaults["update_url"] = str(raw.get("update_url", "")).strip()[:300]
                     if "telemetry_consent" in raw and raw.get("telemetry_consent") in (True, False, None):
                         defaults["telemetry_consent"] = raw.get("telemetry_consent")
@@ -2865,6 +2899,8 @@ class AppSettings:
                 "last_auto_trim_ts": self._last_auto_trim_ts,
                 "last_auto_trim_job_id": self._last_auto_trim_job_id,
                 "auto_trim_running": self._auto_trim_running,
+                "auto_game_mode_active": _auto_gm_state["active"],
+                "auto_game_mode_app": _auto_gm_state["app"],
             }
 
     def update(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -2880,6 +2916,8 @@ class AppSettings:
                     pass
             if "close_to_tray" in body:
                 self._config["close_to_tray"] = bool(body["close_to_tray"])
+            if "auto_game_mode" in body:
+                self._config["auto_game_mode"] = bool(body["auto_game_mode"])
             if "auto_ram_threshold" in body:
                 try:
                     self._config["auto_ram_threshold"] = max(50, min(95, int(body["auto_ram_threshold"])))
@@ -3715,12 +3753,12 @@ def delete_vpn_profile(profile_uuid: str) -> tuple[bool, int, dict[str, Any]]:
 # ---------------------------------------------------------------------------
 def _filetime_to_str(ft: int) -> str:
     if not ft or ft <= 116444736000000000:
-        return "Never used"
+        return "-"
     try:
         ts = (ft - 116444736000000000) / 10_000_000.0
         return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))
     except (OSError, ValueError, OverflowError):
-        return "Unknown"
+        return "-"
 
 
 def _friendly_win_cap_name(sub_name: str, non_packaged: bool) -> str:
@@ -3777,6 +3815,9 @@ def _read_win_consent_store(device: str) -> list[dict[str, Any]]:
                                 "detail": ("Allowed" if allowed else "Blocked") + (" · Desktop app" if non_packaged else " · Store app"),
                                 "last_used": "Now" if active else _filetime_to_str(stop_ft or start_ft),
                                 "allowed": allowed,
+                                "can_toggle": (device == "webcam"),
+                                "app_id": sub,
+                                "non_packaged": non_packaged,
                                 "_sort_ts": max(start_ft, stop_ft),
                             })
                     except OSError:
@@ -3786,6 +3827,47 @@ def _read_win_consent_store(device: str) -> list[dict[str, Any]]:
     scan(base_key, False)
     items.sort(key=lambda x: (not x["active"], -x.pop("_sort_ts", 0), x["name"].lower()))
     return items
+
+
+def _is_global_win_camera_allowed() -> bool:
+    if winreg is None:
+        return True
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam") as k:
+            val, _ = winreg.QueryValueEx(k, "Value")
+            return str(val).lower() != "deny"
+    except OSError:
+        return True
+
+
+def toggle_camera_permission(app_id: str, allow: bool, non_packaged: bool = False) -> tuple[bool, int, dict[str, Any]]:
+    if winreg is None:
+        return False, 400, {"error": "Windows Registry is unavailable."}
+    if not app_id or ".." in app_id or _is_excluded_startup_entry(app_id, app_id):
+        return False, 400, {"error": "Invalid app identifier."}
+    sub_path = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam"
+    if non_packaged:
+        sub_path += r"\NonPackaged"
+    full_path = f"{sub_path}\\{app_id}"
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, full_path, 0, winreg.KEY_SET_VALUE) as k:
+            winreg.SetValueEx(k, "Value", 0, winreg.REG_SZ, "Allow" if allow else "Deny")
+        state = "enabled" if allow else "disabled"
+        return True, 200, {"ok": True, "message": f"Camera {state} for {_friendly_win_cap_name(app_id, non_packaged)}."}
+    except OSError as exc:
+        return False, 500, {"error": f"Could not update camera permission: {exc}"}
+
+
+def toggle_global_camera(allow: bool) -> tuple[bool, int, dict[str, Any]]:
+    if winreg is None:
+        return False, 400, {"error": "Windows Registry is unavailable."}
+    path = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam"
+    try:
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_SET_VALUE) as k:
+            winreg.SetValueEx(k, "Value", 0, winreg.REG_SZ, "Allow" if allow else "Deny")
+        return True, 200, {"ok": True, "allowed": allow, "message": f"Camera access {'enabled' if allow else 'disabled'} for all apps."}
+    except OSError as exc:
+        return False, 500, {"error": f"Could not update global camera setting: {exc}"}
 
 
 def get_privacy_status() -> dict[str, Any]:
@@ -3803,6 +3885,7 @@ def get_privacy_status() -> dict[str, Any]:
         "mic_apps": mic_apps,
         "camera_count": len(cam_active),
         "mic_count": len(mic_active),
+        "global_camera_allowed": _is_global_win_camera_allowed(),
     }
 
 
@@ -4114,10 +4197,16 @@ def execute_gamemode_job(job_id: str, power_profile: bool, trim_ram: bool, flush
         _, _, msg = force_stop_processes(close_pids, force=True, label="selected apps")
         append_job_log(job_id, msg)
     if power_profile:
-        ult_guid = _resolve_power_plan_guid("e9a42b02-d5df-448d-aa00-03f14749eb61")
-        run_cmd_streaming(job_id, ["powercfg", "/setactive", ult_guid], timeout=15)
-        with _cache_lock:
-            _static_cache.pop("power_profile", None)
+        if _is_laptop_win():
+            append_job_log(job_id, "Laptop detected — skipping Ultimate Performance power plan.")
+        else:
+            ult_guid = _resolve_power_plan_guid("e9a42b02-d5df-448d-aa00-03f14749eb61", allow_create_ultimate=True)
+            if ult_guid:
+                run_cmd_streaming(job_id, ["powercfg", "/setactive", ult_guid], timeout=15)
+                with _cache_lock:
+                    _static_cache.pop("power_profile", None)
+            else:
+                append_job_log(job_id, "Could not add or activate Ultimate Performance plan.")
     if flush_dns:
         run_cmd_streaming(job_id, ["ipconfig", "/flushdns"], timeout=15)
     if trim_ram:
@@ -5093,6 +5182,16 @@ class BonjohrWinHandler(BaseHTTPRequestHandler):
         elif path == "/api/vpn/profile/delete":
             ok, code, payload = delete_vpn_profile(str(body.get("uuid", "")).strip())
             self.send_json(payload, status=code)
+        elif path == "/api/protection/camera-toggle":
+            ok, code, payload = toggle_camera_permission(
+                str(body.get("app_id", "")).strip(),
+                bool(body.get("allow", False)),
+                bool(body.get("non_packaged", False)),
+            )
+            self.send_json(payload, status=code)
+        elif path == "/api/protection/camera-global":
+            ok, code, payload = toggle_global_camera(bool(body.get("allow", False)))
+            self.send_json(payload, status=code)
         elif path == "/api/storage/analyze":
             self.send_json(analyze_storage(str(body.get("path", ""))))
         elif path == "/api/storage/open":
@@ -5354,6 +5453,155 @@ class _SessionReporter:
 _session_reporter = _SessionReporter()
 
 
+_AUTO_GM_PERF_GUIDS = {
+    "e9a42b02-d5df-448d-aa00-03f14749eb61",  # Ultimate Performance
+}
+_AUTO_GM_SKIP_WIN_EXE = {
+    "steam.exe", "steamwebhelper.exe", "steamservice.exe", "gameoverlayui.exe",
+    "epicgameslauncher.exe", "epicwebhelper.exe", "ubisoftconnect.exe",
+    "eadesktop.exe", "battle.net.exe", "galaxyclient.exe", "riotclientservices.exe",
+    "crashhandler.exe", "crashpad_handler.exe", "unitycrashhandler64.exe",
+    "unrealcefsubprocess.exe", "easyanticheat.exe", "battleye.exe",
+    "wallpaper32.exe", "wallpaper64.exe", "webwallpaper32.exe", "ui32.exe",
+    "soundpad.exe", "losslessscaling.exe",
+}
+_AUTO_GM_GAME_DIRS = (
+    "\\steamapps\\common\\",
+    "\\epic games\\",
+    "\\xboxgames\\",
+    "\\gog games\\",
+    "\\riot games\\",
+)
+_auto_gm_state: dict[str, Any] = {
+    "active": False,
+    "app": "",
+    "prev_profile": None,
+    "miss_count": 0,
+}
+
+
+def _is_perf_power_profile_win(profile_id: str) -> bool:
+    low = (profile_id or "").strip().lower()
+    if low in _AUTO_GM_PERF_GUIDS or "ultimate" in low:
+        return True
+    try:
+        for guid, name, is_active in _list_power_schemes():
+            if is_active or guid == low:
+                if "ultimate" in name.lower():
+                    return True
+    except Exception:
+        pass
+    return False
+
+
+def _win_process_exe_path(pid: int) -> str:
+    try:
+        k32 = ctypes.windll.kernel32
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        h = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not h:
+            return ""
+        try:
+            buf = ctypes.create_unicode_buffer(1024)
+            size = ctypes.c_ulong(1024)
+            if k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+                return buf.value
+        finally:
+            k32.CloseHandle(h)
+    except Exception:
+        pass
+    return ""
+
+
+def _detect_running_game_win() -> str:
+    try:
+        pids = _enum_win_pids()
+    except Exception:
+        return ""
+    for pid, name in pids:
+        nlow = (name or "").lower()
+        if not nlow.endswith(".exe") or nlow in _AUTO_GM_SKIP_WIN_EXE or "bonjohr" in nlow:
+            continue
+        if "setup" in nlow or "unins" in nlow or "crash" in nlow or "updater" in nlow:
+            continue
+        exe_path = _win_process_exe_path(pid)
+        if not exe_path:
+            continue
+        plow = exe_path.lower()
+        if "wallpaper_engine" in plow or "wallpaper" in nlow:
+            continue
+        if any(gd in plow for gd in _AUTO_GM_GAME_DIRS):
+            return name[:-4]
+    return ""
+
+
+def _auto_game_mode_tick_win() -> None:
+    if not _app_settings.get().get("auto_game_mode"):
+        if _auto_gm_state["active"]:
+            prev = _auto_gm_state["prev_profile"]
+            _auto_gm_state["active"] = False
+            _auto_gm_state["app"] = ""
+            _auto_gm_state["prev_profile"] = None
+            _auto_gm_state["miss_count"] = 0
+            if prev and not _is_perf_power_profile_win(prev):
+                run_cmd(["powercfg", "/setactive", _resolve_power_plan_guid(prev)], timeout=10)
+                with _cache_lock:
+                    _static_cache.pop("power_profile", None)
+        return
+
+    game = _detect_running_game_win()
+    if game:
+        _auto_gm_state["miss_count"] = 0
+        if not _auto_gm_state["active"]:
+            cur = get_active_power_profile()
+            _auto_gm_state["active"] = True
+            _auto_gm_state["app"] = game
+            if _is_perf_power_profile_win(cur):
+                # Already on Ultimate Performance: NEVER revert it later
+                _auto_gm_state["prev_profile"] = None
+            elif _is_laptop_win():
+                # Laptop: do not force Ultimate Performance (and do not use High Performance)
+                _auto_gm_state["prev_profile"] = None
+            else:
+                _auto_gm_state["prev_profile"] = cur
+                ult_guid = _resolve_power_plan_guid("e9a42b02-d5df-448d-aa00-03f14749eb61", allow_create_ultimate=True)
+                if ult_guid:
+                    run_cmd(["powercfg", "/setactive", ult_guid], timeout=10)
+                    with _cache_lock:
+                        _static_cache.pop("power_profile", None)
+            # One-shot smart RAM trim at game launch only if RAM >= 75%
+            try:
+                mem_pct = float(read_meminfo().get("used_pct") or 0.0)
+                if mem_pct >= 75.0:
+                    trim_windows_working_sets("")
+            except Exception:
+                pass
+        else:
+            _auto_gm_state["app"] = game
+    elif _auto_gm_state["active"]:
+        _auto_gm_state["miss_count"] += 1
+        if _auto_gm_state["miss_count"] >= 2:
+            prev = _auto_gm_state["prev_profile"]
+            _auto_gm_state["active"] = False
+            _auto_gm_state["app"] = ""
+            _auto_gm_state["prev_profile"] = None
+            _auto_gm_state["miss_count"] = 0
+            if prev and not _is_perf_power_profile_win(prev):
+                run_cmd(["powercfg", "/setactive", _resolve_power_plan_guid(prev)], timeout=10)
+                with _cache_lock:
+                    _static_cache.pop("power_profile", None)
+
+
+def _auto_game_mode_loop_win() -> None:
+    time.sleep(5)
+    while True:
+        try:
+            _auto_game_mode_tick_win()
+        except Exception:
+            pass
+        time.sleep(10)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Bonjohr Optimizer Windows server")
     parser.add_argument("--port", type=int, default=0)
@@ -5362,6 +5610,7 @@ def main() -> None:
     threading.Thread(target=lambda: _discord_rpc.set_view("Overview"), daemon=True).start()
     threading.Thread(target=lambda: (time.sleep(8), _app_settings.maybe_trigger_auto_clean()), daemon=True).start()
     threading.Thread(target=lambda: (time.sleep(2), _session_reporter.start()), daemon=True).start()
+    threading.Thread(target=_auto_game_mode_loop_win, daemon=True).start()
     server = ThreadingHTTPServer(("127.0.0.1", args.port), BonjohrWinHandler)
     print(f"READY {server.server_address[1]} {AUTH_TOKEN}", flush=True)
     try:

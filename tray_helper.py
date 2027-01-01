@@ -81,6 +81,20 @@ def main() -> None:
     item_trim.connect("activate", on_trim)
     menu.append(item_trim)
 
+    item_gm = Gtk.MenuItem(label="Game Mode Boost")
+    def on_gm(_widget):
+        try:
+            api_post(
+                args.port,
+                args.token,
+                "/api/gamemode/run",
+                {"power_profile": True, "trim_ram": True, "flush_dns": True, "close_pids": []},
+            )
+        except Exception:
+            pass
+    item_gm.connect("activate", on_gm)
+    menu.append(item_gm)
+
     menu.append(Gtk.SeparatorMenuItem())
 
     item_quit = Gtk.MenuItem(label="Quit Bonjohr Optimizer")

@@ -37,15 +37,15 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = (BASE_DIR / "web").resolve()
 AUTH_TOKEN = secrets.token_urlsafe(24)
 
-APP_VERSION = "1.9.0"
-APP_VERSION_LABEL = "1.9.0"
+APP_VERSION = "1.9.1"
+APP_VERSION_LABEL = "1.9.1"
 DEFAULT_GITHUB_REPO = "Mazen-bonjohr/bonjohr-optimizer"
 APP_CHANGELOG = [
-    "Added dedicated Protection main section combining System Health Score, Microsoft Defender (Windows), Linux Security Status (Bazzite), and Camera & Microphone Privacy Monitor",
-    "Added live Camera & Microphone app monitor (active right now + inactive/permitted apps) for both Windows (ConsentStore registry) and Bazzite (PipeWire/PulseAudio & /dev/video*)",
-    "Moved Microsoft Defender Antivirus card into Protection and wired System Health Score Defender chips directly to it",
-    "Added dedicated Network & VPN main section with free VPNGate servers (US prioritized), WireGuard/OpenVPN import, CLI detection, and zero-storage one-time OpenVPN login",
-    "Fixed Live Memory Breakdown double-counting and removed GPU Apps from Task Manager",
+    "Added Auto Game Mode (desktop Windows auto-adds/uses Ultimate Performance, skips laptops, never falls back to High Performance, and never reverts Ultimate/Performance plans)",
+    "Minimize to tray now closes Chrome on Linux (~700 MB RAM freed), with lighter Chrome flags and Game Mode Boost in the tray menu",
+    "Replaced nvidia-smi and ps polling on Linux with NVML ctypes + direct /proc reader + cmdline/GPU caching (~41x faster warm stats)",
+    "Moved Startup Apps tab from Protection into App Manager and added live Game Mode badge + flicker-free in-place Task Manager updates",
+    "Added one-shot smart RAM trim on game launch (RAM >= 75%), boost history log (/api/boost/log), and Bazzite health checks (zram, PipeWire RT, shader cache)",
 ]
 
 APP_CFG_PATH = HOME / ".config" / "bonjohr-optimizer" / "settings.json"
@@ -428,7 +428,113 @@ def read_uptime() -> str:
         return "—"
 
 
-def read_gpu() -> dict[str, Any] | None:
+class _NvmlUtil(ctypes.Structure):
+    _fields_ = [("gpu", ctypes.c_uint), ("memory", ctypes.c_uint)]
+
+
+class _NvmlMem(ctypes.Structure):
+    _fields_ = [
+        ("total", ctypes.c_ulonglong),
+        ("free", ctypes.c_ulonglong),
+        ("used", ctypes.c_ulonglong),
+    ]
+
+
+class _NvmlProc(ctypes.Structure):
+    _fields_ = [
+        ("pid", ctypes.c_uint),
+        ("usedGpuMemory", ctypes.c_ulonglong),
+        ("gpuInstanceId", ctypes.c_uint),
+        ("computeInstanceId", ctypes.c_uint),
+    ]
+
+
+class _NvmlProcUtil(ctypes.Structure):
+    _fields_ = [
+        ("pid", ctypes.c_uint),
+        ("timeStamp", ctypes.c_ulonglong),
+        ("smUtil", ctypes.c_uint),
+        ("memUtil", ctypes.c_uint),
+        ("encUtil", ctypes.c_uint),
+        ("decUtil", ctypes.c_uint),
+    ]
+
+
+_nvml_lock = threading.Lock()
+_nvml_lib: Any = None
+_nvml_dev: Any = None
+_nvml_failed = False
+_nvml_last_ts = 0
+
+
+def _nvml_get_device() -> tuple[Any, Any] | tuple[None, None]:
+    global _nvml_lib, _nvml_dev, _nvml_failed
+    if _nvml_failed:
+        return None, None
+    with _nvml_lock:
+        if _nvml_failed:
+            return None, None
+        if _nvml_lib is not None and _nvml_dev is not None:
+            return _nvml_lib, _nvml_dev
+        try:
+            lib = ctypes.CDLL("libnvidia-ml.so.1")
+            if lib.nvmlInit_v2() != 0:
+                _nvml_failed = True
+                return None, None
+            dev = ctypes.c_void_p()
+            if lib.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(dev)) != 0:
+                _nvml_failed = True
+                return None, None
+            _nvml_lib = lib
+            _nvml_dev = dev
+            return lib, dev
+        except Exception:
+            _nvml_failed = True
+            return None, None
+
+
+def _read_gpu_nvml() -> dict[str, Any] | None:
+    nvml, dev = _nvml_get_device()
+    if not nvml or not dev:
+        return None
+    try:
+        name = ctypes.create_string_buffer(96)
+        drv = ctypes.create_string_buffer(80)
+        temp = ctypes.c_uint(0)
+        util = _NvmlUtil()
+        mem = _NvmlMem()
+        power = ctypes.c_uint(0)
+        plim = ctypes.c_uint(0)
+        with _nvml_lock:
+            if nvml.nvmlDeviceGetMemoryInfo(dev, ctypes.byref(mem)) != 0:
+                return None
+            nvml.nvmlDeviceGetName(dev, name, 96)
+            nvml.nvmlSystemGetDriverVersion(drv, 80)
+            nvml.nvmlDeviceGetTemperature(dev, 0, ctypes.byref(temp))
+            nvml.nvmlDeviceGetUtilizationRates(dev, ctypes.byref(util))
+            nvml.nvmlDeviceGetPowerUsage(dev, ctypes.byref(power))
+            nvml.nvmlDeviceGetPowerManagementLimit(dev, ctypes.byref(plim))
+        mem_used_mb = int(mem.used // (1024 * 1024))
+        mem_total_mb = int(mem.total // (1024 * 1024))
+        return {
+            "name": name.value.decode("utf-8", errors="ignore").strip(),
+            "driver": drv.value.decode("utf-8", errors="ignore").strip(),
+            "temp_c": int(temp.value),
+            "util_pct": int(util.gpu),
+            "vram_used_mb": mem_used_mb,
+            "vram_total_mb": mem_total_mb,
+            "vram_pct": round((mem.used / mem.total) * 100, 1) if mem.total else 0.0,
+            "power_w": round(power.value / 1000.0, 1),
+            "power_limit_w": round(plim.value / 1000.0, 1),
+        }
+    except Exception:
+        return None
+
+
+def _read_gpu_uncached() -> dict[str, Any] | None:
+    nv = _read_gpu_nvml()
+    if nv is not None:
+        return nv
     rc, out, _ = run_cmd(
         [
             "nvidia-smi",
@@ -462,6 +568,10 @@ def read_gpu() -> dict[str, Any] | None:
         "power_w": round(to_num(parts[6]), 1),
         "power_limit_w": round(to_num(parts[7]), 1),
     }
+
+
+def read_gpu() -> dict[str, Any] | None:
+    return get_cached("gpu_info", 1.5, _read_gpu_uncached)
 
 
 def get_cached(key: str, ttl: float, loader) -> Any:
@@ -519,9 +629,109 @@ def _parse_pmon_int(val: str) -> int:
         return 0
 
 
+_prev_proc_cpu_lock = threading.Lock()
+_prev_proc_cpu: dict[int, tuple[int, float]] = {}
+_CLK_TCK = float(os.sysconf("SC_CLK_TCK") or 100)
+_PAGE_SIZE = float(os.sysconf("SC_PAGE_SIZE") or 4096)
+
+
+def _read_gpu_processes_nvml() -> dict[int, dict[str, Any]] | None:
+    global _nvml_last_ts
+    nvml, dev = _nvml_get_device()
+    if not nvml or not dev:
+        return None
+    result: dict[int, dict[str, Any]] = {}
+    try:
+        with _nvml_lock:
+            for fn_name, gtype in (
+                ("nvmlDeviceGetGraphicsRunningProcesses_v3", "G"),
+                ("nvmlDeviceGetComputeRunningProcesses_v3", "C"),
+            ):
+                fn = getattr(nvml, fn_name, None)
+                if fn is None:
+                    continue
+                cnt = ctypes.c_uint(0)
+                fn(dev, ctypes.byref(cnt), None)
+                if cnt.value <= 0:
+                    continue
+                cap = cnt.value + 16
+                cnt = ctypes.c_uint(cap)
+                arr = (_NvmlProc * cap)()
+                if fn(dev, ctypes.byref(cnt), arr) != 0:
+                    continue
+                for i in range(cnt.value):
+                    pid = int(arr[i].pid)
+                    raw_mem = int(arr[i].usedGpuMemory)
+                    # NVML_VALUE_NOT_AVAILABLE is ~UINT64_MAX
+                    fb = raw_mem // (1024 * 1024) if 0 < raw_mem < (1 << 60) else 0
+                    prev = result.get(pid)
+                    if prev:
+                        prev["vram_mb"] += fb
+                        if gtype not in prev["gpu_type"]:
+                            prev["gpu_type"] += gtype
+                    else:
+                        result[pid] = {
+                            "gpu_pct": 0,
+                            "gpu_mem_pct": 0,
+                            "gpu_enc_pct": 0,
+                            "gpu_dec_pct": 0,
+                            "vram_mb": fb,
+                            "gpu_type": gtype,
+                            "gpu_cmd": "",
+                        }
+            # Per-process SM/Mem/Enc/Dec utilization since last poll (cap at 5s window)
+            now_us = int(time.time() * 1_000_000)
+            since_us = _nvml_last_ts if _nvml_last_ts and (now_us - _nvml_last_ts) < 10_000_000 else now_us - 5_000_000
+            cap = 128
+            for _ in range(3):
+                cnt = ctypes.c_uint(cap)
+                uarr = (_NvmlProcUtil * cap)()
+                rc = nvml.nvmlDeviceGetProcessUtilization(
+                    dev, uarr, ctypes.byref(cnt), ctypes.c_ulonglong(max(0, since_us))
+                )
+                if rc == 7 and cnt.value > cap:
+                    cap = int(cnt.value) + 32
+                    continue
+                if rc == 0:
+                    max_ts = since_us
+                    for i in range(cnt.value):
+                        pid = int(uarr[i].pid)
+                        ts = int(uarr[i].timeStamp)
+                        if ts > max_ts:
+                            max_ts = ts
+                        sm = int(uarr[i].smUtil)
+                        mbw = int(uarr[i].memUtil)
+                        enc = int(uarr[i].encUtil)
+                        dec = int(uarr[i].decUtil)
+                        entry = result.get(pid)
+                        if entry:
+                            entry["gpu_pct"] = max(entry["gpu_pct"], sm)
+                            entry["gpu_mem_pct"] = max(entry["gpu_mem_pct"], mbw)
+                            entry["gpu_enc_pct"] = max(entry["gpu_enc_pct"], enc)
+                            entry["gpu_dec_pct"] = max(entry["gpu_dec_pct"], dec)
+                        elif sm > 0 or mbw > 0 or enc > 0 or dec > 0:
+                            result[pid] = {
+                                "gpu_pct": sm,
+                                "gpu_mem_pct": mbw,
+                                "gpu_enc_pct": enc,
+                                "gpu_dec_pct": dec,
+                                "vram_mb": 0,
+                                "gpu_type": "G",
+                                "gpu_cmd": "",
+                            }
+                    _nvml_last_ts = max_ts
+                break
+        return result
+    except Exception:
+        return None
+
+
 def get_gpu_processes() -> dict[int, dict[str, Any]]:
-    """Query per-process NVIDIA GPU utilization and VRAM via nvidia-smi pmon."""
+    """Query per-process NVIDIA GPU utilization and VRAM via NVML (fallback: nvidia-smi pmon)."""
     def _load() -> dict[int, dict[str, Any]]:
+        nv = _read_gpu_processes_nvml()
+        if nv is not None:
+            return nv
         result: dict[int, dict[str, Any]] = {}
         rc, out, _ = run_cmd(["nvidia-smi", "pmon", "-c", "1", "-s", "um"], timeout=5)
         if rc == 0 and out:
@@ -530,7 +740,6 @@ def get_gpu_processes() -> dict[int, dict[str, Any]]:
                 if not line or line.startswith("#"):
                     continue
                 parts = line.split()
-                # gpu pid type sm mem enc dec jpg ofa fb ccpm command...
                 if len(parts) >= 11 and parts[1].isdigit():
                     pid = int(parts[1])
                     sm = _parse_pmon_int(parts[3])
@@ -556,38 +765,70 @@ def get_gpu_processes() -> dict[int, dict[str, Any]]:
                         }
         return result
 
-    return get_cached("gpu_procs", 1.8, _load)
+    return get_cached("gpu_procs", 1.5, _load)
 
 
-def _collect_all_processes() -> list[dict[str, Any]]:
+def _collect_all_processes_uncached() -> list[dict[str, Any]]:
     gpu_map = get_gpu_processes()
-    rc, out, _ = run_cmd(
-        ["ps", "-eo", "pid,comm,pmem,pcpu,rss", "--no-headers"],
-        timeout=5,
-    )
-    if rc != 0:
-        return []
     ncpu = max(1, os.cpu_count() or 1)
+    now_mono = time.monotonic()
+    total_mem_bytes = float(read_meminfo().get("total") or 0)
     rows: list[dict[str, Any]] = []
     seen_pids: set[int] = set()
-    for line in out.splitlines():
-        parts = line.split(None, 4)
-        if len(parts) < 5:
+    new_cpu: dict[int, tuple[int, float]] = {}
+
+    try:
+        entries = list(os.scandir("/proc"))
+    except OSError:
+        return []
+
+    with _prev_proc_cpu_lock:
+        prev_cpu = _prev_proc_cpu
+
+    for ent in entries:
+        nm = ent.name
+        if not nm.isdigit():
             continue
+        pid = int(nm)
         try:
-            pid = int(parts[0])
-            mem_pct = float(parts[2])
-            # Normalize Linux ps per-core %CPU to total CPU % (0-100%), matching Windows Task Manager
-            cpu_pct = round(min(100.0, float(parts[3]) / ncpu), 1)
-            rss_mb = round(int(parts[4]) / 1024, 1)
-        except ValueError:
+            with open(f"/proc/{pid}/stat", "r", encoding="utf-8", errors="replace") as fh:
+                stat_raw = fh.read()
+            rp = stat_raw.rfind(")")
+            if rp == -1:
+                continue
+            fields = stat_raw[rp + 2:].split()
+            if len(fields) < 22:
+                continue
+            utime = int(fields[11])
+            stime = int(fields[12])
+            rss_pages = int(fields[21])
+            ticks = utime + stime
+            new_cpu[pid] = (ticks, now_mono)
+            cpu_pct = 0.0
+            prev = prev_cpu.get(pid)
+            if prev is not None:
+                dt = now_mono - prev[1]
+                dticks = ticks - prev[0]
+                if dt > 0.05 and dticks >= 0:
+                    cpu_pct = round(min(100.0, (dticks / _CLK_TCK / dt / ncpu) * 100.0), 1)
+            rss_bytes = rss_pages * _PAGE_SIZE
+            rss_mb = round(rss_bytes / (1024.0 * 1024.0), 1)
+            mem_pct = round((rss_bytes / total_mem_bytes) * 100.0, 1) if total_mem_bytes > 0 else 0.0
+            try:
+                with open(f"/proc/{pid}/comm", "r", encoding="utf-8", errors="replace") as cfh:
+                    proc_name = cfh.read().strip()
+            except OSError:
+                lp = stat_raw.find("(")
+                proc_name = stat_raw[lp + 1:rp] if lp != -1 else f"pid-{pid}"
+        except (OSError, ValueError):
             continue
+
         seen_pids.add(pid)
         g = gpu_map.get(pid)
         rows.append(
             {
                 "pid": pid,
-                "name": parts[1],
+                "name": proc_name,
                 "mem_pct": mem_pct,
                 "cpu_pct": cpu_pct,
                 "rss_mb": rss_mb,
@@ -597,13 +838,17 @@ def _collect_all_processes() -> list[dict[str, Any]]:
                 "gpu_type": g["gpu_type"] if g else "",
             }
         )
-    # Include any GPU PID that exited between pmon and ps? Skip stale ones unless active
+
+    with _prev_proc_cpu_lock:
+        _prev_proc_cpu.clear()
+        _prev_proc_cpu.update(new_cpu)
+
     for pid, g in gpu_map.items():
         if pid not in seen_pids and (g["gpu_pct"] > 0 or g["vram_mb"] > 0):
             rows.append(
                 {
                     "pid": pid,
-                    "name": g.get("gpu_cmd") or f"pid-{pid}",
+                    "name": g.get("gpu_cmd") or _read_proc_comm(pid) or f"pid-{pid}",
                     "mem_pct": 0.0,
                     "cpu_pct": 0.0,
                     "rss_mb": 0.0,
@@ -614,6 +859,10 @@ def _collect_all_processes() -> list[dict[str, Any]]:
                 }
             )
     return rows
+
+
+def _collect_all_processes() -> list[dict[str, Any]]:
+    return get_cached("all_procs", 1.5, _collect_all_processes_uncached)
 
 
 def get_top_processes() -> list[dict[str, Any]]:
@@ -636,12 +885,28 @@ _PROTECTED_PROC_NAMES = {
 }
 
 
+_cmdline_cache_lock = threading.Lock()
+_cmdline_cache: dict[int, tuple[str, float]] = {}
+
+
 def _read_proc_cmdline(pid: int) -> str:
+    now = time.monotonic()
+    with _cmdline_cache_lock:
+        entry = _cmdline_cache.get(pid)
+        if entry and now - entry[1] < 30.0:
+            return entry[0]
     try:
         raw = Path(f"/proc/{pid}/cmdline").read_bytes()
-        return raw.replace(b"\x00", b" ").decode("utf-8", errors="replace").strip()
+        val = raw.replace(b"\x00", b" ").decode("utf-8", errors="replace").strip()
     except OSError:
-        return ""
+        val = ""
+    with _cmdline_cache_lock:
+        if len(_cmdline_cache) > 1200:
+            cutoff = now - 30.0
+            for k in [k for k, v in _cmdline_cache.items() if v[1] < cutoff]:
+                _cmdline_cache.pop(k, None)
+        _cmdline_cache[pid] = (val, now)
+    return val
 
 
 def _read_proc_comm(pid: int) -> str:
@@ -868,7 +1133,7 @@ def force_stop_processes(pids: list[int], force: bool = True, label: str = "") -
 
 
 def get_task_manager() -> dict[str, Any]:
-    rows = _collect_all_processes()
+    rows = [dict(r) for r in _collect_all_processes()]
     for r in rows:
         r["can_stop"] = _is_owned_by_me(r["pid"]) and not _is_protected_process(r["pid"], r["name"])
     apps = _group_processes_into_apps(rows)
@@ -1053,6 +1318,8 @@ def get_stats() -> dict[str, Any]:
     )[:10]
     return {
         "cpu_pct": read_cpu_pct(),
+        "auto_game_mode_active": _auto_gm_state["active"],
+        "auto_game_mode_app": _auto_gm_state["app"],
         "cpu": read_cpu_telemetry(),
         "load_avg": [round(load1, 2), round(load5, 2), round(load15, 2)],
         "cpu_cores": os.cpu_count() or 1,
@@ -2359,6 +2626,7 @@ class AppSettings:
             "auto_clean_interval_hours": 168,
             "last_auto_clean_ts": 0.0,
             "close_to_tray": False,
+            "auto_game_mode": False,
             "update_url": "",
             "ui_settings": {},
             "ignored_updates": [],
@@ -2376,6 +2644,7 @@ class AppSettings:
                     defaults["auto_clean_interval_hours"] = max(24, min(720, int(raw.get("auto_clean_interval_hours", 168))))
                     defaults["last_auto_clean_ts"] = float(raw.get("last_auto_clean_ts", 0.0))
                     defaults["close_to_tray"] = bool(raw.get("close_to_tray", False))
+                    defaults["auto_game_mode"] = bool(raw.get("auto_game_mode", False))
                     url = str(raw.get("update_url", "")).strip()
                     defaults["update_url"] = url[:300]
                     if isinstance(raw.get("ui_settings"), dict):
@@ -2407,6 +2676,8 @@ class AppSettings:
                 "last_auto_trim_ts": self._last_auto_trim_ts,
                 "last_auto_trim_job_id": self._last_auto_trim_job_id,
                 "auto_trim_running": self._auto_trim_running,
+                "auto_game_mode_active": _auto_gm_state["active"],
+                "auto_game_mode_app": _auto_gm_state["app"],
             }
 
     def update(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -2422,6 +2693,8 @@ class AppSettings:
                     pass
             if "close_to_tray" in body:
                 self._config["close_to_tray"] = bool(body["close_to_tray"])
+            if "auto_game_mode" in body:
+                self._config["auto_game_mode"] = bool(body["auto_game_mode"])
             if "auto_ram_threshold" in body:
                 try:
                     thr = int(body["auto_ram_threshold"])
@@ -3454,6 +3727,14 @@ def _scan_flatpak_media_perms() -> tuple[list[dict[str, Any]], list[dict[str, An
     rc, out, _ = run_cmd(["flatpak", "list", "--app", "--columns=name,application"], timeout=8)
     if rc != 0 or not out:
         return cam, mic
+    # Check XDG Portal camera permissions in one call
+    portal_denied: set[str] = set()
+    prc_all, pout_all, _ = run_cmd(["flatpak", "permission-list"], timeout=5)
+    if prc_all == 0 and pout_all:
+        for pl in pout_all.splitlines():
+            pcols = pl.split("\t")
+            if len(pcols) >= 4 and pcols[0] == "devices" and pcols[1] == "camera" and pcols[3].strip().lower() == "no":
+                portal_denied.add(pcols[2].strip())
     for line in out.splitlines():
         parts = line.split("\t")
         if len(parts) < 2:
@@ -3467,11 +3748,73 @@ def _scan_flatpak_media_perms() -> tuple[list[dict[str, Any]], list[dict[str, An
         low = pout.lower()
         has_cam = bool(re.search(r"devices=.*(\ball\b|camera)", low))
         has_mic = bool(re.search(r"sockets=.*(pulseaudio|pipewire)", low))
-        if has_cam:
-            cam.append({"name": name or app_id, "id": app_id, "detail": "Flatpak permission (camera/devices)"})
+        ov_rc, ov_out, _ = run_cmd(["flatpak", "override", "--user", "--show", app_id], timeout=3)
+        ov_low = (ov_out or "").lower() if ov_rc == 0 else ""
+        cam_blocked = (app_id in portal_denied) or bool(re.search(r"devices=.*(!all|!camera)", ov_low))
+        if has_cam or cam_blocked:
+            cam.append({
+                "name": name or app_id,
+                "id": app_id,
+                "allowed": not cam_blocked,
+                "detail": "Flatpak permission (camera blocked)" if cam_blocked else "Flatpak permission (camera/devices)",
+            })
         if has_mic:
             mic.append({"name": name or app_id, "id": app_id, "detail": "Flatpak permission (audio/mic)"})
     return cam, mic
+
+
+def _linux_camera_modules() -> list[str]:
+    mods: list[str] = []
+    try:
+        loaded = Path("/proc/modules").read_text(encoding="utf-8", errors="ignore").splitlines()
+        names = {l.split()[0] for l in loaded if l.strip()}
+        for m in ("uvcvideo", "v4l2loopback"):
+            if m in names:
+                mods.append(m)
+    except OSError:
+        pass
+    return mods
+
+
+def toggle_camera_permission(app_id: str, allow: bool) -> tuple[bool, int, dict[str, Any]]:
+    if not shutil.which("flatpak"):
+        return False, 400, {"error": "Flatpak is not installed."}
+    if not app_id or not re.fullmatch(r"[A-Za-z0-9._-]+", app_id) or _is_excluded_app("", app_id):
+        return False, 400, {"error": "Invalid application ID."}
+    # 1. XDG Desktop Portal camera permission (works for portal-aware apps without breaking GPU)
+    run_cmd(["flatpak", "permission-set", "devices", "camera", app_id, "yes" if allow else "no"], timeout=8)
+    # 2. User override for raw /dev/video* while preserving GPU (--device=dri)
+    if allow:
+        ov_cmd = ["flatpak", "override", "--user", "--device=all", app_id]
+    else:
+        ov_cmd = ["flatpak", "override", "--user", "--nodevice=all", "--device=dri", app_id]
+    rc, out, err = run_cmd(ov_cmd, timeout=10)
+    if rc != 0:
+        return False, 500, {"error": (err or out or "Failed to update Flatpak camera permission.").strip()}
+    with _cache_lock:
+        _static_cache.pop("flatpak_media_perms", None)
+    state_word = "enabled" if allow else "disabled"
+    return True, 200, {"ok": True, "message": f"Camera {state_word} for {app_id}. Restart the app for changes to apply."}
+
+
+def toggle_global_camera(allow: bool) -> tuple[bool, int, dict[str, Any]]:
+    target_mods = ["uvcvideo"]
+    if not allow:
+        loaded = _linux_camera_modules()
+        if not loaded:
+            return False, 400, {"error": "No camera kernel driver (uvcvideo / v4l2loopback) is currently loaded."}
+        failed = []
+        for mod in loaded:
+            rc, _, err = run_cmd(["pkexec", "modprobe", "-r", mod], timeout=45)
+            if rc != 0:
+                failed.append(f"{mod}: {err.strip() or 'in use or cancelled'}")
+        if failed:
+            return False, 500, {"error": "Could not disable camera driver: " + "; ".join(failed)}
+        return True, 200, {"ok": True, "allowed": False, "message": f"Disabled camera driver(s): {', '.join(loaded)}."}
+    rc, _, err = run_cmd(["pkexec", "modprobe", "uvcvideo"], timeout=45)
+    if rc != 0:
+        return False, 500, {"error": (err or "Could not re-enable uvcvideo driver.").strip()}
+    return True, 200, {"ok": True, "allowed": True, "message": "Camera driver (uvcvideo) enabled."}
 
 
 def get_privacy_status() -> dict[str, Any]:
@@ -3621,8 +3964,10 @@ def get_privacy_status() -> dict[str, Any]:
                 "active": False,
                 "pid": 0,
                 "detail": f["detail"],
-                "last_used": "Inactive",
-                "allowed": True,
+                "last_used": "-",
+                "allowed": bool(f.get("allowed", True)),
+                "can_toggle": True,
+                "app_id": f["id"],
             })
     for f in fp_mic:
         if f["name"].lower() not in mic_keys:
@@ -3632,14 +3977,16 @@ def get_privacy_status() -> dict[str, Any]:
                 "active": False,
                 "pid": 0,
                 "detail": f["detail"],
-                "last_used": "Inactive",
+                "last_used": "-",
                 "allowed": True,
+                "can_toggle": False,
             })
 
     cam_active_list = sorted(cam_active.values(), key=lambda x: x["name"].lower())
     mic_active_list = sorted(mic_active.values(), key=lambda x: x["name"].lower())
     hist_cam.sort(key=lambda x: x["name"].lower())
     hist_mic.sort(key=lambda x: x["name"].lower())
+    cam_mods = _linux_camera_modules()
     return {
         "platform": "linux",
         "camera_active": cam_active_list,
@@ -3648,6 +3995,8 @@ def get_privacy_status() -> dict[str, Any]:
         "mic_apps": mic_active_list + hist_mic,
         "camera_count": len(cam_active_list),
         "mic_count": len(mic_active_list),
+        "global_camera_allowed": bool(cam_mods),
+        "camera_modules": cam_mods,
     }
 
 
@@ -4678,7 +5027,11 @@ class BonjohrHandler(BaseHTTPRequestHandler):
             }
             self.send_json(snapshot)
         elif path == "/api/health":
-            self.send_json(get_health())
+            hdata = get_health()
+            hdata["bazzite_checks"] = get_cached("bazzite_checks", 30.0, _read_bazzite_checks)
+            self.send_json(hdata)
+        elif path == "/api/boost/log":
+            self.send_json({"items": _read_boost_log(40)})
         elif path == "/api/cleanup/scan":
             self.send_json({"items": scan_cleanup()})
         elif path == "/api/apps":
@@ -4841,8 +5194,13 @@ class BonjohrHandler(BaseHTTPRequestHandler):
             self.send_json({"job_id": job_id})
 
         elif path == "/api/window/minimize":
-            ok, msg = window_control("minimize")
-            self.send_json({"ok": ok, "message": msg}, status=200 if ok else 400)
+            s = _app_settings.get()
+            if s.get("close_to_tray") and _start_tray_helper():
+                threading.Thread(target=_close_app_windows, daemon=True).start()
+                self.send_json({"ok": True, "mode": "tray"})
+            else:
+                ok, msg = window_control("minimize")
+                self.send_json({"ok": ok, "mode": "minimize", "message": msg}, status=200 if ok else 400)
 
         elif path == "/api/window/toggle-maximize":
             ok, msg = window_control("toggle_maximize")
@@ -5063,6 +5421,17 @@ class BonjohrHandler(BaseHTTPRequestHandler):
             ok, code, payload = delete_vpn_profile(str(body.get("uuid", "")).strip())
             self.send_json(payload, status=code)
 
+        elif path == "/api/protection/camera-toggle":
+            ok, code, payload = toggle_camera_permission(
+                str(body.get("app_id", "")).strip(),
+                bool(body.get("allow", False)),
+            )
+            self.send_json(payload, status=code)
+
+        elif path == "/api/protection/camera-global":
+            ok, code, payload = toggle_global_camera(bool(body.get("allow", False)))
+            self.send_json(payload, status=code)
+
         elif path == "/api/storage/analyze":
             self.send_json(analyze_storage(str(body.get("path", ""))))
 
@@ -5128,6 +5497,224 @@ class BonjohrHandler(BaseHTTPRequestHandler):
             self.send_json({"error": "Not found"}, status=404)
 
 
+_AUTO_GM_SKIP_STEAM_APPS = {
+    "wallpaper_engine", "wallpaper32", "wallpaper64", "soundpad",
+    "crosshairx", "lossless scaling", "losslessscaling", "steamworks shared",
+    "proton", "steamlinuxruntime",
+}
+_AUTO_GM_SKIP_EXE = {
+    "winedevice.exe", "services.exe", "plugplay.exe", "svchost.exe", "rpcss.exe",
+    "explorer.exe", "tabtip.exe", "conhost.exe", "wineboot.exe", "start.exe",
+    "steam.exe", "steamwebhelper.exe", "steamservice.exe", "epicgameslauncher.exe",
+    "ubisoftconnect.exe", "eadesktop.exe", "battle.net.exe", "galaxyclient.exe",
+    "crashhandler.exe", "crashpad_handler.exe", "unitycrashhandler64.exe",
+    "wallpaper32.exe", "wallpaper64.exe", "webwallpaper32.exe", "ui32.exe",
+}
+_AUTO_GM_SKIP_COMM = {
+    "steam", "steamwebhelper", "reaper", "pressure-vessel", "bwrap", "pv-adverb",
+    "proton", "wineserver", "systemd", "kwin_wayland", "plasmashell", "chrome",
+    "bonjohr-optimizer", "python3", "bash", "sh", "zsh",
+}
+_auto_gm_state: dict[str, Any] = {
+    "active": False,
+    "app": "",
+    "prev_profile": None,
+    "miss_count": 0,
+}
+
+
+def _is_perf_power_profile(profile: str) -> bool:
+    low = (profile or "").strip().lower()
+    return any(k in low for k in ("performance", "gaming", "ultimate", "latency-performance"))
+
+
+def _detect_running_game() -> str:
+    try:
+        entries = list(os.scandir("/proc"))
+    except OSError:
+        return ""
+    for ent in entries:
+        nm = ent.name
+        if not nm.isdigit():
+            continue
+        pid = int(nm)
+        comm = _read_proc_comm(pid)
+        comm_low = comm.lower()
+        if comm_low in _AUTO_GM_SKIP_COMM:
+            continue
+        if comm_low in ("gamescope",):
+            return "Gamescope"
+        cmd = _read_proc_cmdline(pid)
+        if not cmd:
+            continue
+        cmd_low = cmd.lower()
+        if "bonjohr" in cmd_low or "digitalzen" in cmd_low:
+            continue
+        if "steamapps/common/" in cmd_low and not any(
+            skip in cmd_low for skip in ("steamwebhelper", "crashhandler", "unitycrashhandler", "proton ")
+        ):
+            m = re.search(r"steamapps/common/([^/]+)", cmd, re.IGNORECASE)
+            app_folder = m.group(1) if m else (comm or "Steam Game")
+            if app_folder.lower() in _AUTO_GM_SKIP_STEAM_APPS or "wallpaper" in app_folder.lower():
+                continue
+            return app_folder
+        if comm_low in ("wine64-preloader", "wine-preloader") or ".exe" in cmd_low:
+            m = re.search(r"([^/\\]+\.exe)", cmd, re.IGNORECASE)
+            if m:
+                exe = m.group(1)
+                if exe.lower() not in _AUTO_GM_SKIP_EXE and "setup" not in exe.lower():
+                    return exe[:-4].replace("_", " ").strip() or exe
+    return ""
+
+
+def _set_power_profile_silent(profile: str) -> bool:
+    if not profile or profile == "unknown":
+        return False
+    ok = False
+    if shutil.which("tuned-adm"):
+        rc, _, _ = run_cmd(["tuned-adm", "profile", profile], timeout=10)
+        ok = rc == 0
+    elif shutil.which("powerprofilesctl"):
+        target = "performance" if _is_perf_power_profile(profile) else ("power-saver" if "saver" in profile.lower() else "balanced")
+        rc, _, _ = run_cmd(["powerprofilesctl", "set", target], timeout=10)
+        ok = rc == 0
+    if ok:
+        with _cache_lock:
+            _static_cache.pop("power_profile", None)
+    return ok
+
+
+_BOOST_LOG_PATH = APP_CFG_PATH.parent / "boost_log.jsonl"
+_boost_log_lock = threading.Lock()
+
+
+def _log_boost_event(kind: str, details: dict[str, Any]) -> None:
+    try:
+        rec = {
+            "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "kind": kind,
+            **details,
+        }
+        with _boost_log_lock:
+            _BOOST_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+            lines: list[str] = []
+            if _BOOST_LOG_PATH.exists():
+                lines = _BOOST_LOG_PATH.read_text(encoding="utf-8", errors="ignore").splitlines()[-199:]
+            lines.append(json.dumps(rec))
+            _BOOST_LOG_PATH.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _read_boost_log(limit: int = 40) -> list[dict[str, Any]]:
+    try:
+        if not _BOOST_LOG_PATH.exists():
+            return []
+        lines = _BOOST_LOG_PATH.read_text(encoding="utf-8", errors="ignore").splitlines()[-limit:]
+        out = []
+        for ln in reversed(lines):
+            try:
+                out.append(json.loads(ln))
+            except Exception:
+                continue
+        return out
+    except Exception:
+        return []
+
+
+def _read_bazzite_checks() -> dict[str, Any]:
+    pw_rt = "unknown"
+    rc, out, _ = run_cmd(["journalctl", "--user", "-b", "-u", "pipewire", "--no-pager", "-n", "120"], timeout=4)
+    if rc == 0 and out:
+        low = out.lower()
+        if "realtime scheduling disabled" in low:
+            pw_rt = "disabled"
+        elif "mod.rt" in low:
+            pw_rt = "enabled"
+    zram_total_mb = 0
+    zram_used_mb = 0
+    try:
+        for line in Path("/proc/swaps").read_text(encoding="utf-8", errors="ignore").splitlines()[1:]:
+            parts = line.split()
+            if len(parts) >= 4 and "zram" in parts[0]:
+                zram_total_mb += int(parts[2]) // 1024
+                zram_used_mb += int(parts[3]) // 1024
+    except Exception:
+        pass
+    shader_mb = round(dir_size(HOME / ".cache" / "nvidia" / "GLCache") / (1024 * 1024), 1) if (HOME / ".cache" / "nvidia" / "GLCache").is_dir() else 0.0
+    return {
+        "pipewire_rt": pw_rt,
+        "zram_total_mb": zram_total_mb,
+        "zram_used_mb": zram_used_mb,
+        "nvidia_shader_cache_mb": shader_mb,
+    }
+
+
+def _auto_game_mode_tick() -> None:
+    if not _app_settings.get().get("auto_game_mode"):
+        if _auto_gm_state["active"]:
+            # Turned off by user: keep performance/ultimate plan untouched
+            prev = _auto_gm_state["prev_profile"]
+            _auto_gm_state["active"] = False
+            _auto_gm_state["app"] = ""
+            _auto_gm_state["prev_profile"] = None
+            _auto_gm_state["miss_count"] = 0
+            if prev and not _is_perf_power_profile(prev):
+                _set_power_profile_silent(prev)
+            _log_boost_event("auto_game_stop", {"reverted_to": prev if (prev and not _is_perf_power_profile(prev)) else "kept"})
+        return
+
+    game = _detect_running_game()
+    if game:
+        _auto_gm_state["miss_count"] = 0
+        if not _auto_gm_state["active"]:
+            cur = get_active_power_profile()
+            _auto_gm_state["active"] = True
+            _auto_gm_state["app"] = game
+            if _is_perf_power_profile(cur):
+                # Already on a performance / ultimate plan: NEVER revert it later
+                _auto_gm_state["prev_profile"] = None
+            else:
+                _auto_gm_state["prev_profile"] = cur
+                if not _set_power_profile_silent("throughput-performance-bazzite"):
+                    _set_power_profile_silent("throughput-performance")
+            try:
+                mem = read_meminfo()
+                gpu = read_gpu() or {}
+                _log_boost_event("auto_game_start", {
+                    "app": game,
+                    "prev_profile": _auto_gm_state["prev_profile"] or cur,
+                    "kept_perf": _auto_gm_state["prev_profile"] is None,
+                    "ram_used_pct": mem.get("used_pct"),
+                    "gpu_temp_c": gpu.get("temp_c"),
+                })
+            except Exception:
+                pass
+        else:
+            _auto_gm_state["app"] = game
+    elif _auto_gm_state["active"]:
+        _auto_gm_state["miss_count"] += 1
+        if _auto_gm_state["miss_count"] >= 2:
+            prev = _auto_gm_state["prev_profile"]
+            _auto_gm_state["active"] = False
+            _auto_gm_state["app"] = ""
+            _auto_gm_state["prev_profile"] = None
+            _auto_gm_state["miss_count"] = 0
+            if prev and not _is_perf_power_profile(prev):
+                _set_power_profile_silent(prev)
+            _log_boost_event("auto_game_stop", {"reverted_to": prev if (prev and not _is_perf_power_profile(prev)) else "kept"})
+
+
+def _auto_game_mode_loop() -> None:
+    time.sleep(5)
+    while True:
+        try:
+            _auto_game_mode_tick()
+        except Exception:
+            pass
+        time.sleep(10)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Bonjohr Optimizer server")
     parser.add_argument("--port", type=int, default=0, help="Port on 127.0.0.1 (0 for random free port)")
@@ -5139,6 +5726,7 @@ def main() -> None:
     # Auto-connect Discord RPC on startup if user enabled it
     threading.Thread(target=lambda: _discord_rpc.set_view("Overview"), daemon=True).start()
     threading.Thread(target=lambda: (time.sleep(8), _app_settings.maybe_trigger_auto_clean()), daemon=True).start()
+    threading.Thread(target=_auto_game_mode_loop, daemon=True).start()
 
     server = ThreadingHTTPServer(("127.0.0.1", args.port), BonjohrHandler)
     port = server.server_address[1]

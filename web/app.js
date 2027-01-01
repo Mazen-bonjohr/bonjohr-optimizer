@@ -6,11 +6,11 @@ const VIEW_META = {
   taskmanager: ["Task Manager", "See which apps are using CPU, RAM, GPU & VRAM right now"],
   boost: ["Boost & RAM", "Game Mode boost, live memory breakdown, cache trim & SSD TRIM"],
   network: ["Network & VPN", "DNS switcher, network repair, free VPNGate servers & VPN profiles"],
-  protection: ["Protection", "System Health Score, Microsoft Defender, security status & camera/mic privacy"],
+  protection: ["Protection", "System Health Score, antivirus / OS security status & camera/mic privacy"],
   storage: ["Storage & Tools", "Temp cleanup, Downloads, duplicates & orphaned app leftovers"],
-  apps: ["App Manager", "Uninstall apps, remove bloatware, update packages & install runtimes"],
-  updates: ["App Manager", "Uninstall apps, remove bloatware, update packages & install runtimes"],
-  startup: ["Startup Apps", "Control which apps launch automatically when you log in"],
+  apps: ["App Manager", "Uninstall apps, update packages, install essentials & manage startup apps"],
+  updates: ["App Manager", "Uninstall apps, update packages, install essentials & manage startup apps"],
+  startup: ["App Manager", "Uninstall apps, update packages, install essentials & manage startup apps"],
   tweaks: ["Tweaks & Health", "Bazzite power profiles, Secure Boot & system diagnostics"],
   settings: ["Settings", "Customize meters, updates, autostart, auto RAM trim & layout"],
 };
@@ -372,13 +372,20 @@ function pollJob(jobId, onDone) {
 }
 
 function switchAppSection(section) {
-  const sec = section === "update" ? "update" : (section === "essentials" ? "essentials" : "remove");
+  const sec = section === "update"
+    ? "update"
+    : section === "essentials"
+      ? "essentials"
+      : section === "startup"
+        ? "startup"
+        : "remove";
   document.querySelectorAll("#appSectionTabs [data-app-section]").forEach((b) =>
     b.classList.toggle("active", b.dataset.appSection === sec)
   );
   document.getElementById("appSec-remove")?.classList.toggle("active", sec === "remove");
   document.getElementById("appSec-update")?.classList.toggle("active", sec === "update");
   document.getElementById("appSec-essentials")?.classList.toggle("active", sec === "essentials");
+  document.getElementById("appSec-startup")?.classList.toggle("active", sec === "startup");
   if (sec === "remove") {
     if (installedApps.flatpak.length === 0 && installedApps.brew.length === 0) loadApps();
     if (window.__platformMeta?.platform === "windows") loadWinBloat();
@@ -386,6 +393,8 @@ function switchAppSection(section) {
     loadRuntimes();
   } else if (sec === "essentials") {
     loadEssentials();
+  } else if (sec === "startup") {
+    loadStartupApps();
   }
 }
 
@@ -393,6 +402,11 @@ function switchView(view) {
   if (view === "updates") {
     switchView("apps");
     switchAppSection("update");
+    return;
+  }
+  if (view === "startup") {
+    switchView("apps");
+    switchAppSection("startup");
     return;
   }
   currentView = view;
@@ -430,14 +444,12 @@ function switchView(view) {
   if (view === "taskmanager") loadTaskManager();
   if (view === "overview") refreshStats();
   restartStatsTimer();
-  if (view === "startup") loadStartupApps();
   if (view === "tweaks") {
     loadTweaks();
     loadHealth();
     loadHardwareSpecs();
     if (window.__platformMeta?.platform === "windows") {
       loadWinutilTweaks();
-      loadAntivirusStatus();
     }
   }
   if (view === "settings") {
@@ -496,6 +508,14 @@ function renderOverviewProcs(s) {
 
 function renderStats(s) {
   lastStats = s;
+  const gmBadge = document.getElementById("badgeGameMode");
+  if (gmBadge) {
+    const active = Boolean(s.auto_game_mode_active);
+    gmBadge.classList.toggle("hidden", !active);
+    if (active) {
+      gmBadge.textContent = s.auto_game_mode_app ? `Game Mode: ${s.auto_game_mode_app}` : "Game Mode: Active";
+    }
+  }
   document.getElementById("statCpu").textContent = `${s.cpu_pct.toFixed(1)}%`;
   document.getElementById("barCpu").style.width = `${s.cpu_pct}%`;
   updateCarGauge("gCpu", s.cpu_pct, `${s.cpu_pct.toFixed(1)}%`);
@@ -583,12 +603,17 @@ function renderStats(s) {
   }
 }
 
+let _statsInFlight = false;
 async function refreshStats() {
+  if (_statsInFlight) return;
+  _statsInFlight = true;
   try {
     const s = await api("/api/stats");
     renderStats(s);
   } catch (err) {
     // quiet retry on transient load
+  } finally {
+    _statsInFlight = false;
   }
 }
 
@@ -1410,6 +1435,7 @@ document.getElementById("btnExportProfile")?.addEventListener("click", async () 
       auto_clean_enabled: Boolean(s.auto_clean_enabled),
       auto_clean_interval_hours: Number(s.auto_clean_interval_hours || 168),
       close_to_tray: Boolean(s.close_to_tray),
+      auto_game_mode: Boolean(s.auto_game_mode),
     };
     const blob = new Blob([JSON.stringify(profile, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
@@ -1455,6 +1481,7 @@ document.getElementById("importProfileInput")?.addEventListener("change", async 
         auto_clean_enabled: Boolean(parsed.auto_clean_enabled),
         auto_clean_interval_hours: Number(parsed.auto_clean_interval_hours || 168),
         close_to_tray: Boolean(parsed.close_to_tray),
+        auto_game_mode: Boolean(parsed.auto_game_mode),
       }),
     });
     applySettings();
@@ -1529,26 +1556,46 @@ function renderTaskManager() {
     body.innerHTML = `<tr><td colspan="${colCount}" class="muted">${isGrouped ? "No matching apps found." : "No matching processes found."}</td></tr>`;
     return;
   }
-  body.innerHTML = rows
-    .map((p) => {
-      const cpuW = Math.min(100, Number(p.cpu_pct || 0));
-      const gpuW = Math.min(100, Number(p.gpu_pct || 0));
-      const pidsAttr = Array.isArray(p.pids) ? p.pids.join(",") : String(p.pid);
-      const actionCell = p.can_stop
-        ? `<button class="btn-danger btn-xs" data-kill-pids="${escapeHtml(pidsAttr)}" data-kill-pid="${p.pid}" data-kill-name="${escapeHtml(p.name)}" data-kill-grouped="${isGrouped ? "1" : "0"}">Force Stop</button>`
-        : `<span class="muted" style="font-size:11px">—</span>`;
-      const pidCell = isGrouped ? "" : `<td class="mono">${p.pid}</td>`;
-      return `<tr>
-        ${pidCell}
-        <td><strong>${escapeHtml(p.name)}</strong></td>
-        <td class="mono"><span class="cell-meter"><span class="cell-bar cpu"><i style="width:${cpuW.toFixed(0)}%"></i></span>${Number(p.cpu_pct || 0).toFixed(1)}%</span></td>
-        <td class="mono">${p.gpu_pct > 0 ? `<span class="cell-meter"><span class="cell-bar gpu"><i style="width:${gpuW.toFixed(0)}%"></i></span>${p.gpu_pct}%</span>` : "—"}</td>
-        <td class="mono">${Number(p.rss_mb || 0).toFixed(1)} MB</td>
-        <td class="mono">${p.vram_mb > 0 ? `<span class="gpu-tag">${p.vram_mb} MB</span>` : "—"}</td>
-        <td style="text-align:right">${actionCell}</td>
-      </tr>`;
-    })
-    .join("");
+  const existing = new Map();
+  for (const tr of body.querySelectorAll("tr[data-row-key]")) {
+    existing.set(tr.dataset.rowKey, tr);
+  }
+  for (const tr of Array.from(body.children)) {
+    if (!tr.dataset || !tr.dataset.rowKey) tr.remove();
+  }
+  const desired = [];
+  const keepKeys = new Set();
+  for (const p of rows) {
+    const key = isGrouped ? `app:${p.name}` : `pid:${p.pid}`;
+    keepKeys.add(key);
+    const cpuW = Math.min(100, Number(p.cpu_pct || 0));
+    const gpuW = Math.min(100, Number(p.gpu_pct || 0));
+    const pidsAttr = Array.isArray(p.pids) ? p.pids.join(",") : String(p.pid);
+    const actionHtml = p.can_stop
+      ? `<button class="btn-danger btn-xs" data-kill-pids="${escapeHtml(pidsAttr)}" data-kill-pid="${p.pid}" data-kill-name="${escapeHtml(p.name)}" data-kill-grouped="${isGrouped ? "1" : "0"}">Force Stop</button>`
+      : `<span class="muted" style="font-size:11px">—</span>`;
+    const pidCell = isGrouped ? "" : `<td class="mono">${p.pid}</td>`;
+    const nextHtml = `${pidCell}<td><strong>${escapeHtml(p.name)}</strong></td><td class="mono"><span class="cell-meter"><span class="cell-bar cpu"><i style="width:${cpuW.toFixed(0)}%"></i></span>${Number(p.cpu_pct || 0).toFixed(1)}%</span></td><td class="mono">${p.gpu_pct > 0 ? `<span class="cell-meter"><span class="cell-bar gpu"><i style="width:${gpuW.toFixed(0)}%"></i></span>${p.gpu_pct}%</span>` : "—"}</td><td class="mono">${Number(p.rss_mb || 0).toFixed(1)} MB</td><td class="mono">${p.vram_mb > 0 ? `<span class="gpu-tag">${p.vram_mb} MB</span>` : "—"}</td><td style="text-align:right">${actionHtml}</td>`;
+    let tr = existing.get(key);
+    if (!tr) {
+      tr = document.createElement("tr");
+      tr.dataset.rowKey = key;
+      tr.innerHTML = nextHtml;
+      tr.dataset.sig = nextHtml;
+    } else if (tr.dataset.sig !== nextHtml) {
+      tr.innerHTML = nextHtml;
+      tr.dataset.sig = nextHtml;
+    }
+    desired.push(tr);
+  }
+  for (const [k, tr] of existing.entries()) {
+    if (!keepKeys.has(k)) tr.remove();
+  }
+  let cursor = body.firstChild;
+  for (const tr of desired) {
+    if (tr !== cursor) body.insertBefore(tr, cursor);
+    else cursor = cursor.nextSibling;
+  }
 }
 
 document.getElementById("tmBody").addEventListener("click", (e) => {
@@ -2222,8 +2269,19 @@ document.getElementById("profileGrid").addEventListener("click", (e) => {
 });
 
 // Custom frameless titlebar controls
-document.getElementById("winMin").addEventListener("click", () => {
-  api("/api/window/minimize", { method: "POST", body: "{}" }).catch((e) => toast(`Minimize failed: ${e.message}`, "err"));
+document.getElementById("winMin").addEventListener("click", async () => {
+  try {
+    const res = await api("/api/window/minimize", { method: "POST", body: "{}" });
+    if (res && res.mode === "tray") {
+      if (window.chrome && window.chrome.webview) {
+        window.chrome.webview.postMessage("tray");
+      } else {
+        toast("Minimized to system tray (RAM freed).", "info");
+      }
+    }
+  } catch (e) {
+    toast(`Minimize failed: ${e.message}`, "err");
+  }
 });
 document.getElementById("winMax").addEventListener("click", () => {
   api("/api/window/toggle-maximize", { method: "POST", body: "{}" }).catch((e) => toast(`Maximize failed: ${e.message}`, "err"));
@@ -2739,7 +2797,7 @@ function applyPlatformMeta(meta) {
   if (bloatCard) bloatCard.classList.remove("hidden");
 
   // Startup Apps (Add App now supported on both Windows and Linux!)
-  setText("#view-startup .card-head .hint", meta.startup_sub);
+  setText("#startupAppsCard .card-head .hint", meta.startup_sub);
 
   // Tweaks & Health
   setText("#view-tweaks > .card:first-child h2", meta.tweaks_plan_title);
@@ -2830,6 +2888,8 @@ async function loadAppSettings() {
     document.getElementById("setAutostart").checked = Boolean(s.autostart_enabled);
     const trayChk = document.getElementById("setCloseToTray");
     if (trayChk) trayChk.checked = Boolean(s.close_to_tray);
+    const agmChk = document.getElementById("setAutoGameMode");
+    if (agmChk) agmChk.checked = Boolean(s.auto_game_mode);
     document.getElementById("setAutoRamTrim").checked = Boolean(s.auto_ram_trim);
     document.getElementById("setAutoRamThreshold").value = String(s.auto_ram_threshold || 85);
     const acChk = document.getElementById("setAutoClean");
@@ -2865,7 +2925,7 @@ document.getElementById("setAutostart").addEventListener("change", async (e) => 
   try {
     await api("/api/settings/autostart", { method: "POST", body: JSON.stringify({ enabled }) });
     toast(`Start on Login ${enabled ? "enabled" : "disabled"}.`, "ok");
-    if (currentView === "startup") loadStartupApps();
+    if (currentView === "apps") loadStartupApps();
   } catch (err) {
     e.target.checked = !enabled;
     toast(`Failed to update autostart: ${err.message}`, "err");
@@ -3053,6 +3113,16 @@ document.getElementById("setCloseToTray").addEventListener("change", async (e) =
   try {
     await api("/api/settings/app", { method: "POST", body: JSON.stringify({ close_to_tray: enabled }) });
     toast(`Close to System Tray ${enabled ? "enabled" : "disabled"}.`, "ok");
+  } catch (err) {
+    e.target.checked = !enabled;
+    toast(err.message, "err");
+  }
+});
+document.getElementById("setAutoGameMode")?.addEventListener("change", async (e) => {
+  const enabled = e.target.checked;
+  try {
+    await api("/api/settings/app", { method: "POST", body: JSON.stringify({ auto_game_mode: enabled }) });
+    toast(`Auto Game Mode ${enabled ? "enabled (keeps Ultimate / Performance plans)." : "disabled."}`, "ok");
   } catch (err) {
     e.target.checked = !enabled;
     toast(err.message, "err");
@@ -3892,11 +3962,20 @@ function renderPrivacyMonitor() {
   const mVal = document.getElementById("protMicCount");
   const cChip = document.getElementById("privCamChip");
   const mChip = document.getElementById("privMicChip");
-  if (cVal) cVal.textContent = camCnt ? `${camCnt} in use` : "Idle";
+  const gBtn = document.getElementById("btnCamGlobalToggle");
+  const globalAllowed = _privData.global_camera_allowed !== false;
+  if (cVal) cVal.textContent = !globalAllowed ? "Disabled" : (camCnt ? `${camCnt} in use` : "Idle");
   if (mVal) mVal.textContent = micCnt ? `${micCnt} in use` : "Idle";
   if (cChip) {
-    cChip.textContent = camCnt ? `Camera: ${camCnt} active` : "Camera: Idle";
-    cChip.className = `chip ${camCnt ? "priv-active" : "priv-idle"}`;
+    cChip.textContent = !globalAllowed ? "Camera: Disabled" : (camCnt ? `Camera: ${camCnt} active` : "Camera: Idle");
+    cChip.className = `chip ${!globalAllowed ? "" : (camCnt ? "priv-active" : "priv-idle")}`;
+  }
+  if (gBtn) {
+    gBtn.textContent = globalAllowed ? "Disable Camera" : "Enable Camera";
+    gBtn.className = globalAllowed ? "btn-danger btn-xs" : "btn-primary btn-xs";
+    gBtn.style.padding = "7px 12px";
+    gBtn.style.fontSize = "12px";
+    gBtn.dataset.camAllow = globalAllowed ? "0" : "1";
   }
   if (mChip) {
     mChip.textContent = micCnt ? `Mic: ${micCnt} active` : "Mic: Idle";
@@ -3918,7 +3997,7 @@ function renderPrivacyMonitor() {
     const msg = _privTab === "active"
       ? "No apps are using your camera or microphone right now."
       : (_privTab === "camera" ? "No camera apps detected yet." : "No microphone apps detected yet.");
-    body.innerHTML = `<tr><td colspan="4" class="muted">${msg}</td></tr>`;
+    body.innerHTML = `<tr><td colspan="5" class="muted">${msg}</td></tr>`;
     return;
   }
   body.innerHTML = rows
@@ -3927,16 +4006,35 @@ function renderPrivacyMonitor() {
       const statusChip = r.active
         ? `<span class="chip priv-active">Active</span>`
         : `<span class="chip">${r.allowed === false ? "Blocked" : "Inactive"}</span>`;
-      const meta = [r.detail, r.last_used && r.last_used !== "Now" ? r.last_used : ""].filter(Boolean).join(" · ");
+      const rawLast = String(r.last_used || "").trim();
+      const lastUsed = (!rawLast || rawLast === "Inactive" || rawLast === "Never used" || rawLast === "Unknown") ? "-" : rawLast;
+      const canToggle = Boolean(r.can_toggle && r.app_id && r.device === "camera");
+      const lockedByGlobal = canToggle && !globalAllowed;
+      const action = canToggle
+        ? `<button class="${r.allowed === false ? "btn-primary" : "btn-danger"} btn-xs" data-cam-toggle="${escapeHtml(r.app_id)}" data-cam-allow="${r.allowed === false ? "1" : "0"}" data-cam-nonpkg="${r.non_packaged ? "1" : "0"}"${lockedByGlobal ? ' disabled title="Camera is disabled for all apps"' : ""}>${r.allowed === false ? "Allow" : "Disable"}</button>`
+        : `<span class="muted" style="font-size:11px">—</span>`;
       return `<tr>
         <td><strong>${escapeHtml(r.name)}</strong></td>
         <td>${devLabel}</td>
         <td>${statusChip}</td>
-        <td class="mono">${escapeHtml(meta || "—")}</td>
+        <td class="mono">${escapeHtml(lastUsed)}</td>
+        <td style="text-align:right">${action}</td>
       </tr>`;
     })
     .join("");
 }
+
+function switchProtectionTab(_tab) {
+  document.getElementById("protSec-security")?.classList.remove("hidden");
+  loadProtection();
+  if (window.__platformMeta?.platform === "windows") loadAntivirusStatus();
+}
+
+document.getElementById("protectionTabs")?.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-prot-tab]");
+  if (!btn) return;
+  switchProtectionTab(btn.dataset.protTab);
+});
 
 document.getElementById("privTabs")?.addEventListener("click", (e) => {
   const tab = e.target.closest("[data-priv-tab]");
@@ -3946,6 +4044,36 @@ document.getElementById("privTabs")?.addEventListener("click", (e) => {
   renderPrivacyMonitor();
 });
 document.getElementById("btnPrivRefresh")?.addEventListener("click", loadPrivacyOnly);
+document.getElementById("btnCamGlobalToggle")?.addEventListener("click", async (e) => {
+  const allow = e.currentTarget.dataset.camAllow === "1";
+  try {
+    const res = await api("/api/protection/camera-global", {
+      method: "POST",
+      body: JSON.stringify({ allow }),
+    });
+    toast(res.message || (allow ? "Camera enabled." : "Camera disabled."), "ok");
+    loadPrivacyOnly();
+  } catch (err) {
+    toast(err.message, "err");
+  }
+});
+document.getElementById("privBody")?.addEventListener("click", async (e) => {
+  const btn = e.target.closest("[data-cam-toggle]");
+  if (!btn) return;
+  const app_id = btn.dataset.camToggle;
+  const allow = btn.dataset.camAllow === "1";
+  const non_packaged = btn.dataset.camNonpkg === "1";
+  try {
+    const res = await api("/api/protection/camera-toggle", {
+      method: "POST",
+      body: JSON.stringify({ app_id, allow, non_packaged }),
+    });
+    toast(res.message || (allow ? "Camera allowed." : "Camera disabled."), "ok");
+    loadPrivacyOnly();
+  } catch (err) {
+    toast(err.message, "err");
+  }
+});
 document.getElementById("btnProtRefresh")?.addEventListener("click", () => {
   loadProtection();
   if (window.__platformMeta?.platform === "windows") loadAntivirusStatus(true);
