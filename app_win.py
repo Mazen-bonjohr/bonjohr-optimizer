@@ -3944,6 +3944,46 @@ def execute_vpn_disconnect_job(job_id: str, cli: str = "") -> None:
     finish_job(job_id, "done")
 
 
+def import_vpn_via_dialog() -> tuple[bool, int, dict[str, Any]]:
+    ps = (
+        "Add-Type -AssemblyName System.Windows.Forms; "
+        "[System.Windows.Forms.Application]::EnableVisualStyles(); "
+        "$owner = New-Object System.Windows.Forms.Form; "
+        "$owner.TopMost = $true; $owner.ShowInTaskbar = $false; "
+        "$owner.StartPosition = 'CenterScreen'; $owner.Width = 0; $owner.Height = 0; "
+        "$owner.Opacity = 0; "
+        "$dlg = New-Object System.Windows.Forms.OpenFileDialog; "
+        "$dlg.Title = 'Import VPN Config (.ovpn / .conf)'; "
+        "$dlg.Filter = 'VPN Config (*.ovpn;*.conf)|*.ovpn;*.conf|All Files (*.*)|*.*'; "
+        "$dlg.CheckFileExists = $true; "
+        "$owner.Show(); $owner.Activate(); "
+        "$res = $dlg.ShowDialog($owner); "
+        "$owner.Close(); $owner.Dispose(); "
+        "if ($res -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($dlg.FileName) }"
+    )
+    rc, out, err = run_cmd(
+        ["powershell", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-Command", ps],
+        timeout=120,
+    )
+    if rc != 0:
+        return False, 500, {"error": f"Could not open file picker: {err or 'unknown error'}"}
+    chosen = out.strip()
+    if not chosen:
+        return True, 200, {"ok": False, "cancelled": True}
+    fp = Path(chosen)
+    if not fp.is_file():
+        return False, 404, {"error": "Selected file not found."}
+    if fp.suffix.lower() not in (".ovpn", ".conf"):
+        return False, 400, {"error": "Only .ovpn and .conf files are supported."}
+    try:
+        if fp.stat().st_size > 256 * 1024:
+            return False, 400, {"error": "Config file is empty or exceeds 256 KB."}
+        content = fp.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        return False, 500, {"error": f"Could not read file: {exc}"}
+    return import_vpn_profile(fp.stem, fp.name, content)
+
+
 def import_vpn_profile(name: str, filename: str, content: str) -> tuple[bool, int, dict[str, Any]]:
     if not content or len(content.encode("utf-8")) > 256 * 1024:
         return False, 400, {"error": "Config file is empty or exceeds 256 KB."}
@@ -5471,6 +5511,9 @@ class BonjohrWinHandler(BaseHTTPRequestHandler):
             job_id = create_job("Disconnect VPN", f"disconnect {cli or 'active VPN'}")
             threading.Thread(target=execute_vpn_disconnect_job, args=(job_id, cli), daemon=True).start()
             self.send_json({"job_id": job_id})
+        elif path == "/api/vpn/import-dialog":
+            ok, code, payload = import_vpn_via_dialog()
+            self.send_json(payload, status=code)
         elif path == "/api/vpn/import":
             ok, code, payload = import_vpn_profile(str(body.get("name", "")), str(body.get("filename", "")), str(body.get("content", "")))
             self.send_json(payload, status=code)

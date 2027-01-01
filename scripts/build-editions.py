@@ -100,6 +100,7 @@ WINDOWS_ONLY_ROUTES = {
     "/api/telemetry/consent",
     "/api/telemetry/status",
     "/api/tweaks/winutil",
+    "/api/vpn/import-dialog",
     "/api/win/bloat/remove",
     "/api/win/bloat/status",
     "/api/win/repair",

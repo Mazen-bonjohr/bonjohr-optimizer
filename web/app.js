@@ -3588,7 +3588,23 @@ document.getElementById("btnVpnDisconnect")?.addEventListener("click", async () 
   } catch (err) { toast(err.message, "err"); }
 });
 
-document.getElementById("btnVpnImport")?.addEventListener("click", () => {
+document.getElementById("btnVpnImport")?.addEventListener("click", async () => {
+  if (window.__platformMeta?.platform === "windows") {
+    const btn = document.getElementById("btnVpnImport");
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api("/api/vpn/import-dialog", { method: "POST", body: "{}" });
+      if (res.cancelled) return;
+      toast(res.message || "VPN profile imported.", "ok");
+      loadVpnStatus();
+      document.querySelector('#vpnTabs [data-vpn-tab="profiles"]')?.click();
+    } catch (err) {
+      toast(err.message, "err");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+    return;
+  }
   document.getElementById("vpnFileInput")?.click();
 });
 document.getElementById("vpnFileInput")?.addEventListener("change", async (e) => {
