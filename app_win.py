@@ -34,6 +34,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from core.runtime import (
+    BoostLog,
+    extract_checksum_for_asset,
+    setup_logger,
+    start_safe_daemon,
+    verify_sha256,
+)
+
 # Safe optional import for Windows Registry
 try:
     import winreg  # type: ignore
@@ -45,16 +53,16 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = (BASE_DIR / "web").resolve()
 AUTH_TOKEN = secrets.token_urlsafe(24)
 
-APP_VERSION = "1.9.2"
-APP_VERSION_LABEL = "1.9.2"
+APP_VERSION = "1.9.3"
+APP_VERSION_LABEL = "1.9.3"
 DEFAULT_GITHUB_REPO = "Mazen-bonjohr/bonjohr-optimizer"
 APP_CHANGELOG = [
+    "Added shared core/ package: rotating app.log (1 MB), auto-restarting safe daemon supervisor, BoostLog, TTLCache, and constant-time SHA-256 verification",
+    "Added strict /api/ route-parity check (67 shared routes) and Windows CI smoke test with embedded Python 3.12",
+    "Added Benchmark Snapshot (/api/benchmark/snapshot), quiet Health Alerts (/api/health/alerts), Pause Wallpaper Engine while gaming, custom Auto Game Mode skip/extra lists, and CLI hotkey flags (--boost, --trim-ram)",
     "Added nvml.dll ctypes GPU & per-process telemetry on Windows (with nvidia-smi fallback) and raised CPU WMI cache TTL to 15s (PowerShell kept for WMI temps/clocks)",
-    "Added automated Bazzite & Windows edition packager with strict version/changelog parity checks",
     "Added Auto Game Mode (desktop Windows auto-adds/uses Ultimate Performance, skips laptops, never falls back to High Performance, and never reverts Ultimate/Performance plans)",
-    "Minimize to tray now closes Chrome on Linux (~700 MB RAM freed), with lighter Chrome flags and Game Mode Boost in the tray menu",
-    "Replaced nvidia-smi and ps polling on Linux with NVML ctypes + direct /proc reader + cmdline/GPU caching (~41x faster warm stats)",
-    "Moved Startup Apps tab from Protection into App Manager and added live Game Mode badge + flicker-free in-place Task Manager updates",
+    "Minimize to tray closes Chrome on Linux (~700 MB RAM freed), with NVML ctypes + /proc reader (~41x faster warm stats) and Startup Apps inside App Manager",
 ]
 
 LOCALAPPDATA = Path(os.environ.get("LOCALAPPDATA") or (HOME / "AppData" / "Local"))
@@ -3034,6 +3042,9 @@ class AppSettings:
             "last_auto_clean_ts": 0.0,
             "close_to_tray": True,
             "auto_game_mode": False,
+            "auto_game_skip_apps": [],
+            "auto_game_extra_apps": [],
+            "auto_game_pause_wallpaper": False,
             "update_url": "",
             "telemetry_consent": None,
             "monitor_url": "",
@@ -3054,6 +3065,11 @@ class AppSettings:
                     defaults["last_auto_clean_ts"] = float(raw.get("last_auto_clean_ts", 0.0))
                     defaults["close_to_tray"] = bool(raw.get("close_to_tray", True))
                     defaults["auto_game_mode"] = bool(raw.get("auto_game_mode", False))
+                    if isinstance(raw.get("auto_game_skip_apps"), list):
+                        defaults["auto_game_skip_apps"] = [str(x).strip().lower() for x in raw["auto_game_skip_apps"] if str(x).strip()][:100]
+                    if isinstance(raw.get("auto_game_extra_apps"), list):
+                        defaults["auto_game_extra_apps"] = [str(x).strip().lower() for x in raw["auto_game_extra_apps"] if str(x).strip()][:100]
+                    defaults["auto_game_pause_wallpaper"] = bool(raw.get("auto_game_pause_wallpaper", False))
                     defaults["update_url"] = str(raw.get("update_url", "")).strip()[:300]
                     if "telemetry_consent" in raw and raw.get("telemetry_consent") in (True, False, None):
                         defaults["telemetry_consent"] = raw.get("telemetry_consent")
@@ -3109,6 +3125,12 @@ class AppSettings:
                 self._config["close_to_tray"] = bool(body["close_to_tray"])
             if "auto_game_mode" in body:
                 self._config["auto_game_mode"] = bool(body["auto_game_mode"])
+            if "auto_game_skip_apps" in body and isinstance(body["auto_game_skip_apps"], list):
+                self._config["auto_game_skip_apps"] = [str(x).strip().lower() for x in body["auto_game_skip_apps"] if str(x).strip()][:100]
+            if "auto_game_extra_apps" in body and isinstance(body["auto_game_extra_apps"], list):
+                self._config["auto_game_extra_apps"] = [str(x).strip().lower() for x in body["auto_game_extra_apps"] if str(x).strip()][:100]
+            if "auto_game_pause_wallpaper" in body:
+                self._config["auto_game_pause_wallpaper"] = bool(body["auto_game_pause_wallpaper"])
             if "auto_ram_threshold" in body:
                 try:
                     self._config["auto_ram_threshold"] = max(50, min(95, int(body["auto_ram_threshold"])))
@@ -4612,7 +4634,33 @@ def _download_and_extract_zip_update(job_id: str) -> tuple[Path, Path, str] | No
                 elif downloaded >= next_mark:
                     append_job_log(job_id, f"  Downloaded {format_bytes(downloaded)}...")
                     next_mark = downloaded + (4 * 1024 * 1024)
-        append_job_log(job_id, f"Download complete ({format_bytes(downloaded)}). Extracting...")
+        append_job_log(job_id, f"Download complete ({format_bytes(downloaded)}).")
+        # Verify SHA-256 if a SHA256SUMS asset exists in the same release
+        try:
+            dl_name = dl_url.rsplit("/", 1)[-1].split("?", 1)[0]
+            sum_assets = [
+                a for a in assets
+                if isinstance(a, dict)
+                and "sha256" in str(a.get("name", "")).lower()
+                and str(a.get("browser_download_url", "")).startswith("https://")
+            ]
+            if sum_assets:
+                req_sum = urllib.request.Request(
+                    str(sum_assets[0]["browser_download_url"]),
+                    headers={"User-Agent": f"BonjohrOptimizer/{APP_VERSION}"},
+                )
+                with urllib.request.urlopen(req_sum, timeout=15) as sresp:
+                    sums_txt = sresp.read(64 * 1024).decode("utf-8", errors="ignore")
+                expected_hex = extract_checksum_for_asset(sums_txt, dl_name)
+                if expected_hex:
+                    if not verify_sha256(zip_path, expected_hex):
+                        raise ValueError(f"SHA-256 verification failed for {dl_name}!")
+                    append_job_log(job_id, f"SHA-256 verified for {dl_name}.")
+        except ValueError:
+            raise
+        except Exception as chk_exc:
+            append_job_log(job_id, f"Checksum note: {chk_exc}")
+        append_job_log(job_id, "Extracting...")
 
         ext_dir.mkdir(parents=True, exist_ok=True)
         ext_resolved = ext_dir.resolve()
@@ -5096,6 +5144,13 @@ class BonjohrWinHandler(BaseHTTPRequestHandler):
             self.send_json({"items": items, "total_human": format_bytes(sum(i["size_bytes"] for i in items))})
         elif path == "/api/health":
             self.send_json(get_health())
+        elif path == "/api/boost/log":
+            self.send_json({"items": _boost_log.read(40)})
+        elif path == "/api/benchmark/snapshot":
+            save = str((query.get("save") or ["0"])[0]).lower() in ("1", "true", "yes")
+            self.send_json(_take_benchmark_snapshot(save=save))
+        elif path == "/api/health/alerts":
+            self.send_json({"alerts": _get_health_alerts()})
         elif path == "/api/antivirus/status":
             force = str((query.get("refresh") or [""])[0]).lower() in ("1", "true", "yes")
             self.send_json(get_antivirus_status(force=force))
@@ -5704,14 +5759,80 @@ def _win_process_exe_path(pid: int) -> str:
     return ""
 
 
+_BOOST_LOG_PATH = APP_CFG_PATH.parent / "boost_log.jsonl"
+_APP_LOG_PATH = APP_CFG_PATH.parent / "app.log"
+_logger = setup_logger(_APP_LOG_PATH, name="bonjohr.windows")
+_boost_log = BoostLog(_BOOST_LOG_PATH, max_entries=200)
+
+
+def _take_benchmark_snapshot(save: bool = False) -> dict[str, Any]:
+    mem = read_meminfo()
+    gpu = read_gpu() or {}
+    disks = get_all_disks()
+    root_disk = disks[0] if disks else {}
+    snap = {
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "cpu_pct": read_cpu_pct(),
+        "ram_used_pct": mem.get("used_pct", 0.0),
+        "ram_used_mb": round(float(mem.get("used", 0)) / (1024 * 1024), 1),
+        "gpu_temp_c": gpu.get("temp_c"),
+        "gpu_util_pct": gpu.get("util_pct"),
+        "gpu_vram_used_mb": gpu.get("vram_used_mb"),
+        "disk_free_gb": round(float(root_disk.get("free", 0)) / (1024 ** 3), 2) if root_disk else None,
+        "ping_ms": _ping_ms("1.1.1.1"),
+        "power_profile": get_active_power_profile(),
+    }
+    if save:
+        _boost_log.append("benchmark", snap)
+    return snap
+
+
+def _get_health_alerts() -> list[dict[str, str]]:
+    alerts: list[dict[str, str]] = []
+    try:
+        for d in get_cached("disks", 5.0, get_all_disks):
+            total = float(d.get("total") or 0)
+            free = float(d.get("free") or 0)
+            if total > 0 and (free / total) < 0.10:
+                alerts.append({
+                    "level": "warn",
+                    "code": "low_disk",
+                    "title": f"Low disk space on {d.get('mount', '')}",
+                    "detail": f"{round((free / total) * 100, 1)}% free ({format_bytes(int(free))} left).",
+                })
+    except Exception:
+        pass
+    try:
+        gpu = read_gpu()
+        if gpu and int(gpu.get("temp_c") or 0) >= 85:
+            alerts.append({
+                "level": "err",
+                "code": "gpu_hot",
+                "title": f"High GPU temperature ({gpu['temp_c']}°C)",
+                "detail": "Check fan curve, airflow, or background GPU load.",
+            })
+    except Exception:
+        pass
+    return alerts
+
+
 def _detect_running_game_win() -> str:
+    s = _app_settings.get()
+    user_skip = {str(x).strip().lower() for x in (s.get("auto_game_skip_apps") or []) if str(x).strip()}
+    user_extra = {str(x).strip().lower() for x in (s.get("auto_game_extra_apps") or []) if str(x).strip()}
     try:
         pids = _enum_win_pids()
     except Exception:
         return ""
     for pid, name in pids:
         nlow = (name or "").lower()
-        if not nlow.endswith(".exe") or nlow in _AUTO_GM_SKIP_WIN_EXE or "bonjohr" in nlow:
+        if not nlow.endswith(".exe") or "bonjohr" in nlow:
+            continue
+        if any(x in nlow for x in user_skip):
+            continue
+        if user_extra and any(x in nlow for x in user_extra):
+            return name[:-4]
+        if nlow in _AUTO_GM_SKIP_WIN_EXE:
             continue
         if "setup" in nlow or "unins" in nlow or "crash" in nlow or "updater" in nlow:
             continue
@@ -5724,6 +5845,20 @@ def _detect_running_game_win() -> str:
         if any(gd in plow for gd in _AUTO_GM_GAME_DIRS):
             return name[:-4]
     return ""
+
+
+def _toggle_wallpaper_engine_win(pause: bool) -> None:
+    cmd = "pause" if pause else "play"
+    try:
+        for pid, name in _enum_win_pids():
+            nlow = (name or "").lower()
+            if nlow in ("wallpaper32.exe", "wallpaper64.exe"):
+                exe = _win_process_exe_path(pid)
+                if exe:
+                    run_cmd([exe, "-control", cmd], timeout=5)
+                    return
+    except Exception:
+        pass
 
 
 def _auto_game_mode_tick_win() -> None:
@@ -5767,6 +5902,9 @@ def _auto_game_mode_tick_win() -> None:
                     trim_windows_working_sets("")
             except Exception:
                 pass
+            if _app_settings.get().get("auto_game_pause_wallpaper"):
+                _toggle_wallpaper_engine_win(pause=True)
+            _boost_log.append("auto_game_start", {"app": game, "kept_perf": _auto_gm_state["prev_profile"] is None, "is_laptop": _is_laptop_win()})
         else:
             _auto_gm_state["app"] = game
     elif _auto_gm_state["active"]:
@@ -5781,6 +5919,9 @@ def _auto_game_mode_tick_win() -> None:
                 run_cmd(["powercfg", "/setactive", _resolve_power_plan_guid(prev)], timeout=10)
                 with _cache_lock:
                     _static_cache.pop("power_profile", None)
+            if _app_settings.get().get("auto_game_pause_wallpaper"):
+                _toggle_wallpaper_engine_win(pause=False)
+            _boost_log.append("auto_game_stop", {"reverted_to": prev if (prev and not _is_perf_power_profile_win(prev)) else "kept"})
 
 
 def _auto_game_mode_loop_win() -> None:
@@ -5797,11 +5938,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Bonjohr Optimizer Windows server")
     parser.add_argument("--port", type=int, default=0)
     args = parser.parse_args()
+    _logger.info("Starting Bonjohr Optimizer Windows %s (port=%s)", APP_VERSION_LABEL, args.port)
     read_cpu_pct()
-    threading.Thread(target=lambda: _discord_rpc.set_view("Overview"), daemon=True).start()
-    threading.Thread(target=lambda: (time.sleep(8), _app_settings.maybe_trigger_auto_clean()), daemon=True).start()
-    threading.Thread(target=lambda: (time.sleep(2), _session_reporter.start()), daemon=True).start()
-    threading.Thread(target=_auto_game_mode_loop_win, daemon=True).start()
+    start_safe_daemon("discord-rpc-init", lambda: _discord_rpc.set_view("Overview"), _logger)
+    start_safe_daemon("auto-clean-check", lambda: (time.sleep(8), _app_settings.maybe_trigger_auto_clean()), _logger)
+    start_safe_daemon("session-reporter", lambda: (time.sleep(2), _session_reporter.start()), _logger)
+    start_safe_daemon("auto-game-mode", _auto_game_mode_loop_win, _logger)
     server = ThreadingHTTPServer(("127.0.0.1", args.port), BonjohrWinHandler)
     print(f"READY {server.server_address[1]} {AUTH_TOKEN}", flush=True)
     try:

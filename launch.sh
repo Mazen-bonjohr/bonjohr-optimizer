@@ -7,6 +7,10 @@ mkdir -p "$RUNTIME_DIR"
 INFO_FILE="$RUNTIME_DIR/server.info"
 PID_FILE="$RUNTIME_DIR/server.pid"
 
+if [[ "${1:-}" == "--boost" || "${1:-}" == "--trim-ram" ]]; then
+  exec python3 "$APP_DIR/app.py" "$1"
+fi
+
 FORCE_RESTART=0
 if [[ "${1:-}" == "--restart" ]]; then
   FORCE_RESTART=1

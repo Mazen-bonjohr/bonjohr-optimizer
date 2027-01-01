@@ -114,6 +114,9 @@
 
       <!-- OVERVIEW -->
       <section class="view active" id="view-overview">
+        <div class="card hidden" id="healthAlertsCard" style="border-color:rgba(245,158,11,.45);padding:12px 16px;margin-bottom:14px">
+          <div id="healthAlertsList" style="display:flex;flex-direction:column;gap:6px"></div>
+        </div>
         <div class="card health-score-card" id="healthScoreCard">
           <div class="hs-left">
             <svg class="hs-ring" viewBox="0 0 84 84" aria-hidden="true">
@@ -1128,6 +1131,29 @@
                   <input type="checkbox" id="setAutoGameMode" />
                   <span class="slider"></span>
                 </label>
+              </div>
+              <div class="setting-row toggle-row">
+                <div>
+                  <strong>Pause Wallpaper Engine While Gaming</strong>
+                  <span>Automatically pause live wallpaper to free GPU/VRAM when Auto Game Mode detects a game, then resume on exit.</span>
+                </div>
+                <label class="switch" aria-label="Toggle Pause Wallpaper Engine">
+                  <input type="checkbox" id="setAutoGamePauseWp" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+              <div class="setting-row" style="flex-direction:column;align-items:stretch;gap:8px">
+                <div>
+                  <strong>Auto Game Mode Lists</strong>
+                  <span>Comma-separated app names to always skip or always treat as games (plus benchmark snapshot).</span>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                  <input type="text" class="search-input" id="setAutoGameSkip" placeholder="Skip list (e.g. blender, obs64)" style="flex:1;min-width:180px" />
+                  <input type="text" class="search-input" id="setAutoGameExtra" placeholder="Extra games (e.g. mygame.exe)" style="flex:1;min-width:180px" />
+                  <button class="btn-secondary" id="btnSaveAutoGameLists">Save Lists</button>
+                  <button class="btn-secondary" id="btnRunBenchmark">Snapshot</button>
+                </div>
+                <div class="muted" id="benchmarkOut" style="font-size:11.5px"></div>
               </div>
               <div class="setting-row range-row">
                 <div class="range-head">

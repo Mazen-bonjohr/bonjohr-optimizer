@@ -12,6 +12,7 @@ import ast
 import hashlib
 import io
 import py_compile
+import re
 import sys
 import tarfile
 import time
@@ -84,12 +85,34 @@ def _extract_constants(py_path: Path) -> dict[str, object]:
     return out
 
 
+LINUX_ONLY_ROUTES = {
+    "/api/app/restart",
+}
+WINDOWS_ONLY_ROUTES = {
+    "/api/antivirus/enable-realtime",
+    "/api/antivirus/scan",
+    "/api/antivirus/status",
+    "/api/antivirus/update",
+    "/api/app/relaunch-admin",
+    "/api/app/update-stage",
+    "/api/runtimes/install",
+    "/api/runtimes/status",
+    "/api/telemetry/consent",
+    "/api/telemetry/status",
+    "/api/tweaks/winutil",
+    "/api/win/bloat/remove",
+    "/api/win/bloat/status",
+    "/api/win/repair",
+}
+
+
 def check_parity() -> str:
     app_py = ROOT / "app.py"
     win_py = ROOT / "app_win.py"
     tray_py = ROOT / "tray_helper.py"
 
-    for p in (app_py, win_py, tray_py):
+    py_targets = [app_py, win_py, tray_py] + _iter_tree("core")
+    for p in py_targets:
         py_compile.compile(str(p), doraise=True)
 
     lin = _extract_constants(app_py)
@@ -103,13 +126,22 @@ def check_parity() -> str:
     if not lin.get("APP_VERSION"):
         errors.append("Missing APP_VERSION in app.py")
 
+    lin_routes = set(re.findall(r'path\s*==\s*["\'](/api/[^"\']+)["\']', app_py.read_text(encoding="utf-8", errors="ignore")))
+    win_routes = set(re.findall(r'path\s*==\s*["\'](/api/[^"\']+)["\']', win_py.read_text(encoding="utf-8", errors="ignore")))
+    only_lin = sorted((lin_routes - win_routes) - LINUX_ONLY_ROUTES)
+    only_win = sorted((win_routes - lin_routes) - WINDOWS_ONLY_ROUTES)
+    if only_lin:
+        errors.append(f"Routes only in app.py (add to app_win.py or LINUX_ONLY_ROUTES): {only_lin}")
+    if only_win:
+        errors.append(f"Routes only in app_win.py (add to app.py or WINDOWS_ONLY_ROUTES): {only_win}")
+
     if errors:
         for e in errors:
             print(f"[PARITY ERROR] {e}", file=sys.stderr)
         raise SystemExit(1)
 
     version = str(lin["APP_VERSION"])
-    print(f"[PARITY OK] app.py and app_win.py match (version {version})")
+    print(f"[PARITY OK] app.py and app_win.py match (version {version}, {len(lin_routes & win_routes)} shared API routes)")
     return version
 
 
@@ -156,9 +188,10 @@ def build_bazzite(tag: str) -> Path:
             mode = 0o755 if name in EXECUTABLE_NAMES else 0o644
             add_bytes(name, p.read_bytes(), mode=mode)
 
-        for p in _iter_tree("web"):
-            rel = p.relative_to(ROOT).as_posix()
-            add_bytes(rel, p.read_bytes(), mode=0o644)
+        for rel_dir in ("core", "web"):
+            for p in _iter_tree(rel_dir):
+                rel = p.relative_to(ROOT).as_posix()
+                add_bytes(rel, p.read_bytes(), mode=0o644)
 
         add_bytes("install.sh", INSTALL_SH.encode("utf-8"), mode=0o755)
         add_bytes("VERSION.txt", f"{tag}\nedition=bazzite\n".encode("utf-8"), mode=0o644)
@@ -179,7 +212,7 @@ def build_windows(tag: str) -> Path:
                 raise SystemExit(f"Missing required Windows file: {name}")
             zf.write(p, arcname=f"{prefix}/{name}")
 
-        for rel_dir in ("web", "tools"):
+        for rel_dir in ("core", "web", "tools"):
             for p in _iter_tree(rel_dir):
                 rel = p.relative_to(ROOT).as_posix()
                 zf.write(p, arcname=f"{prefix}/{rel}")

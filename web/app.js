@@ -2890,6 +2890,12 @@ async function loadAppSettings() {
     if (trayChk) trayChk.checked = Boolean(s.close_to_tray);
     const agmChk = document.getElementById("setAutoGameMode");
     if (agmChk) agmChk.checked = Boolean(s.auto_game_mode);
+    const agmWp = document.getElementById("setAutoGamePauseWp");
+    if (agmWp) agmWp.checked = Boolean(s.auto_game_pause_wallpaper);
+    const agmSkip = document.getElementById("setAutoGameSkip");
+    if (agmSkip && Array.isArray(s.auto_game_skip_apps)) agmSkip.value = s.auto_game_skip_apps.join(", ");
+    const agmExtra = document.getElementById("setAutoGameExtra");
+    if (agmExtra && Array.isArray(s.auto_game_extra_apps)) agmExtra.value = s.auto_game_extra_apps.join(", ");
     document.getElementById("setAutoRamTrim").checked = Boolean(s.auto_ram_trim);
     document.getElementById("setAutoRamThreshold").value = String(s.auto_ram_threshold || 85);
     const acChk = document.getElementById("setAutoClean");
@@ -3128,6 +3134,79 @@ document.getElementById("setAutoGameMode")?.addEventListener("change", async (e)
     toast(err.message, "err");
   }
 });
+
+document.getElementById("setAutoGamePauseWp")?.addEventListener("change", async (e) => {
+  const enabled = e.target.checked;
+  try {
+    await api("/api/settings/app", { method: "POST", body: JSON.stringify({ auto_game_pause_wallpaper: enabled }) });
+    toast(`Pause Wallpaper Engine while gaming ${enabled ? "enabled" : "disabled"}.`, "ok");
+  } catch (err) {
+    e.target.checked = !enabled;
+    toast(err.message, "err");
+  }
+});
+
+document.getElementById("btnSaveAutoGameLists")?.addEventListener("click", async () => {
+  const parseCsv = (id) =>
+    (document.getElementById(id)?.value || "")
+      .split(",")
+      .map((x) => x.trim().toLowerCase())
+      .filter(Boolean);
+  try {
+    await api("/api/settings/app", {
+      method: "POST",
+      body: JSON.stringify({
+        auto_game_skip_apps: parseCsv("setAutoGameSkip"),
+        auto_game_extra_apps: parseCsv("setAutoGameExtra"),
+      }),
+    });
+    toast("Auto Game Mode lists saved.", "ok");
+  } catch (err) {
+    toast(`Failed: ${err.message}`, "err");
+  }
+});
+
+document.getElementById("btnRunBenchmark")?.addEventListener("click", async () => {
+  const out = document.getElementById("benchmarkOut");
+  if (out) out.textContent = "Capturing snapshot…";
+  try {
+    const snap = await api("/api/benchmark/snapshot?save=1");
+    if (out) {
+      out.textContent = `CPU ${snap.cpu_pct}% · RAM ${snap.ram_used_pct}% (${snap.ram_used_mb} MB) · GPU ${snap.gpu_temp_c ?? "—"}°C / ${snap.gpu_vram_used_mb ?? "—"} MB · Ping ${snap.ping_ms ?? "—"} ms · Plan: ${snap.power_profile}`;
+    }
+    toast("Benchmark snapshot saved to boost log.", "ok");
+  } catch (err) {
+    if (out) out.textContent = `Snapshot failed: ${err.message}`;
+  }
+});
+
+async function refreshHealthAlerts() {
+  const card = document.getElementById("healthAlertsCard");
+  const list = document.getElementById("healthAlertsList");
+  if (!card || !list) return;
+  try {
+    const data = await api("/api/health/alerts");
+    const alerts = Array.isArray(data?.alerts) ? data.alerts : [];
+    card.classList.toggle("hidden", alerts.length === 0);
+    if (!alerts.length) {
+      list.innerHTML = "";
+      return;
+    }
+    list.innerHTML = alerts
+      .map(
+        (a) => `<div style="display:flex;align-items:center;gap:8px;font-size:12.5px">
+          <span class="chip" style="color:${a.level === "err" ? "#fca5a5" : "#fcd34d"}">${a.level === "err" ? "Alert" : "Warning"}</span>
+          <strong>${escapeHtml(a.title)}</strong>
+          <span class="muted">${escapeHtml(a.detail || "")}</span>
+        </div>`
+      )
+      .join("");
+  } catch {}
+}
+setTimeout(refreshHealthAlerts, 1500);
+setInterval(() => {
+  if (!document.hidden && currentView === "overview") refreshHealthAlerts();
+}, 30000);
 
 document.getElementById("btnSyncGitHub")?.addEventListener("click", async () => {
   const btn = document.getElementById("btnSyncGitHub");
