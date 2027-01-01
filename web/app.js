@@ -6,6 +6,7 @@ const VIEW_META = {
   taskmanager: ["Task Manager", "See which apps are using CPU, RAM, GPU & VRAM right now"],
   boost: ["Boost & RAM", "Game Mode boost, live memory breakdown, cache trim & SSD TRIM"],
   network: ["Network & VPN", "DNS switcher, network repair, free VPNGate servers & VPN profiles"],
+  protection: ["Protection", "System Health Score, Microsoft Defender, security status & camera/mic privacy"],
   storage: ["Storage & Tools", "Temp cleanup, Downloads, duplicates & orphaned app leftovers"],
   apps: ["App Manager", "Uninstall apps, remove bloatware, update packages & install runtimes"],
   updates: ["App Manager", "Uninstall apps, remove bloatware, update packages & install runtimes"],
@@ -417,6 +418,10 @@ function switchView(view) {
     loadDnsStatus();
     loadVpnStatus();
     if (!_vpnGateLoaded) loadVpnGateServers(false);
+  }
+  if (view === "protection") {
+    loadProtection();
+    if (window.__platformMeta?.platform === "windows") loadAntivirusStatus();
   }
   if (view === "apps") {
     const activeSec = document.querySelector("#appSectionTabs .tab.active")?.dataset.appSection || "remove";
@@ -1213,15 +1218,15 @@ function renderHealthScore(s) {
       const sigAge = typeof _hsAntivirus.sig_age_days === "number" ? _hsAntivirus.sig_age_days : null;
       if (activeThreats > 0) {
         score -= 20;
-        chips.push({ t: `${activeThreats} Threat${activeThreats === 1 ? "" : "s"} Found`, c: "", nav: "tweaks", focus: "winAntivirusCard" });
+        chips.push({ t: `${activeThreats} Threat${activeThreats === 1 ? "" : "s"} Found`, c: "", nav: "protection", focus: "winAntivirusCard" });
       } else if (_hsAntivirus.realtime_enabled === false) {
         score -= 15;
-        chips.push({ t: "Defender Off", c: "", nav: "tweaks", focus: "winAntivirusCard" });
+        chips.push({ t: "Defender Off", c: "", nav: "protection", focus: "winAntivirusCard" });
       } else if (sigAge !== null && sigAge > 7) {
         score -= 10;
-        chips.push({ t: `AV Defs Outdated (${sigAge}d)`, c: "", nav: "tweaks", focus: "winAntivirusCard" });
+        chips.push({ t: `AV Defs Outdated (${sigAge}d)`, c: "", nav: "protection", focus: "winAntivirusCard" });
       } else if (_hsAntivirus.realtime_enabled === true) {
-        chips.push({ t: "Defender Protected ✓", c: "emerald-chip", nav: "tweaks", focus: "winAntivirusCard" });
+        chips.push({ t: "Defender Protected ✓", c: "emerald-chip", nav: "protection", focus: "winAntivirusCard" });
       }
     } else if (_hsOsHealth) {
       if (_hsOsHealth.ok) {
@@ -1252,6 +1257,12 @@ function renderHealthScore(s) {
     .join("");
 
   _lastHealthScore = score;
+  const protScoreChip = document.getElementById("protScoreChip");
+  if (protScoreChip) {
+    protScoreChip.textContent = `Health Score: ${score}%`;
+    protScoreChip.style.color = color;
+    protScoreChip.style.borderColor = `${color}55`;
+  }
   const fixBtn = document.getElementById("btnFixAll");
   if (fixBtn && !_fixAllRunning) {
     const isMax = score >= 100;
@@ -1759,6 +1770,12 @@ async function loadAntivirusStatus(force = false) {
     const d = await api(`/api/antivirus/status${force ? "?refresh=1" : ""}`);
     _hsAntivirus = d;
     if (lastStats) renderHealthScore(lastStats);
+    const protSecVal = document.getElementById("protSecVal");
+    if (protSecVal && window.__platformMeta?.platform === "windows") {
+      if (!d.available) protSecVal.textContent = "Unavailable";
+      else if (Number(d.active_threats || 0) > 0) protSecVal.textContent = `${d.active_threats} Threat(s)`;
+      else protSecVal.textContent = d.realtime_enabled ? "Protected" : "Off";
+    }
     if (!d.available) {
       chip.textContent = "Unavailable";
       chip.className = "chip";
@@ -2648,7 +2665,7 @@ function applyPlatformMeta(meta) {
   VIEW_META.startup[1] = meta.startup_sub || VIEW_META.startup[1];
   const sub = document.querySelector(".brand-sub");
   if (sub) {
-    const ver = document.getElementById("brandVersion")?.textContent || "1.8.9";
+    const ver = document.getElementById("brandVersion")?.textContent || "1.9.0";
     sub.innerHTML = `${escapeHtml(meta.brand_sub || "Windows Optimizer")} · <span id="brandVersion">${escapeHtml(ver)}</span>`;
   }
   const autostartStrong = document.querySelector("#setAutostart")?.closest(".setting-row")?.querySelector("strong");
@@ -2711,6 +2728,8 @@ function applyPlatformMeta(meta) {
 
   const avCard = document.getElementById("winAntivirusCard");
   if (avCard) avCard.classList.remove("hidden");
+  const lxCard = document.getElementById("linuxSecurityCard");
+  if (lxCard) lxCard.classList.add("hidden");
 
   const repCard = document.getElementById("winRepairCard");
   if (repCard) repCard.classList.remove("hidden");
@@ -2803,7 +2822,7 @@ async function loadAppSettings() {
         }
       }
     }
-    const verLabel = s.app_version_label || "1.8.9";
+    const verLabel = s.app_version_label || "1.9.0";
     const withV = (v) => (v && !/^[vV]/.test(v) ? `V${v}` : v);
     document.getElementById("brandVersion").textContent = verLabel;
     document.getElementById("appVersionBadge").textContent = withV(verLabel);
@@ -3814,6 +3833,123 @@ function showWelcomeMessage() {
     "Good evening";
   toast(`${greeting}, <strong>Mazen</strong>! Welcome back.`, "ok", true);
 }
+
+// Protection & Privacy Monitor (Camera + Microphone + Defender/Linux Security)
+let _privData = null;
+let _privTab = "active";
+
+async function loadProtection() {
+  try {
+    const s = await api("/api/protection/status");
+    const isWin = s.platform === "windows";
+    const secLbl = document.getElementById("protSecLabel");
+    const secVal = document.getElementById("protSecVal");
+    const fwVal = document.getElementById("protFwVal");
+    if (isWin) {
+      if (secLbl) secLbl.textContent = "Defender";
+      if (secVal) {
+        const av = _hsAntivirus;
+        secVal.textContent = av && av.available ? (av.realtime_enabled ? "Protected" : "Off") : "Checking…";
+      }
+      if (fwVal) fwVal.textContent = s.firewall_state || "Unknown";
+    } else {
+      if (secLbl) secLbl.textContent = "SELinux";
+      if (secVal) secVal.textContent = s.selinux || "Unknown";
+      if (fwVal) fwVal.textContent = s.firewall_state || "Unknown";
+      const lxFw = document.getElementById("lxFwVal");
+      const lxSe = document.getElementById("lxSeLinuxVal");
+      const lxSb = document.getElementById("lxSbVal");
+      const lxCl = document.getElementById("lxClamVal");
+      if (lxFw) lxFw.textContent = s.firewall_enabled ? `Running (${s.firewall_state})` : (s.firewall_state || "Inactive");
+      if (lxSe) lxSe.textContent = s.selinux || "Unknown";
+      if (lxSb) lxSb.textContent = s.secure_boot || "Unknown";
+      if (lxCl) lxCl.textContent = s.clamav_installed ? "Installed" : "Not installed";
+    }
+    if (s.privacy) {
+      _privData = s.privacy;
+      renderPrivacyMonitor();
+    }
+  } catch (err) {
+    toast(`Protection status error: ${err.message}`, "err");
+  }
+}
+
+async function loadPrivacyOnly() {
+  try {
+    _privData = await api("/api/protection/privacy");
+    renderPrivacyMonitor();
+  } catch (err) {
+    const body = document.getElementById("privBody");
+    if (body) body.innerHTML = `<tr><td colspan="4" class="muted">Failed to scan camera &amp; mic: ${escapeHtml(err.message)}</td></tr>`;
+  }
+}
+
+function renderPrivacyMonitor() {
+  if (!_privData) return;
+  const camCnt = Number(_privData.camera_count || 0);
+  const micCnt = Number(_privData.mic_count || 0);
+  const cVal = document.getElementById("protCamCount");
+  const mVal = document.getElementById("protMicCount");
+  const cChip = document.getElementById("privCamChip");
+  const mChip = document.getElementById("privMicChip");
+  if (cVal) cVal.textContent = camCnt ? `${camCnt} in use` : "Idle";
+  if (mVal) mVal.textContent = micCnt ? `${micCnt} in use` : "Idle";
+  if (cChip) {
+    cChip.textContent = camCnt ? `Camera: ${camCnt} active` : "Camera: Idle";
+    cChip.className = `chip ${camCnt ? "priv-active" : "priv-idle"}`;
+  }
+  if (mChip) {
+    mChip.textContent = micCnt ? `Mic: ${micCnt} active` : "Mic: Idle";
+    mChip.className = `chip ${micCnt ? "priv-active" : "priv-idle"}`;
+  }
+
+  let rows = [];
+  if (_privTab === "active") {
+    rows = [...(_privData.camera_active || []), ...(_privData.mic_active || [])];
+  } else if (_privTab === "camera") {
+    rows = _privData.camera_apps || [];
+  } else {
+    rows = _privData.mic_apps || [];
+  }
+
+  const body = document.getElementById("privBody");
+  if (!body) return;
+  if (!rows.length) {
+    const msg = _privTab === "active"
+      ? "No apps are using your camera or microphone right now."
+      : (_privTab === "camera" ? "No camera apps detected yet." : "No microphone apps detected yet.");
+    body.innerHTML = `<tr><td colspan="4" class="muted">${msg}</td></tr>`;
+    return;
+  }
+  body.innerHTML = rows
+    .map((r) => {
+      const devLabel = r.device === "camera" ? "Camera" : "Microphone";
+      const statusChip = r.active
+        ? `<span class="chip priv-active">Active</span>`
+        : `<span class="chip">${r.allowed === false ? "Blocked" : "Inactive"}</span>`;
+      const meta = [r.detail, r.last_used && r.last_used !== "Now" ? r.last_used : ""].filter(Boolean).join(" · ");
+      return `<tr>
+        <td><strong>${escapeHtml(r.name)}</strong></td>
+        <td>${devLabel}</td>
+        <td>${statusChip}</td>
+        <td class="mono">${escapeHtml(meta || "—")}</td>
+      </tr>`;
+    })
+    .join("");
+}
+
+document.getElementById("privTabs")?.addEventListener("click", (e) => {
+  const tab = e.target.closest("[data-priv-tab]");
+  if (!tab) return;
+  _privTab = tab.dataset.privTab;
+  document.querySelectorAll("#privTabs .tab").forEach((t) => t.classList.toggle("active", t === tab));
+  renderPrivacyMonitor();
+});
+document.getElementById("btnPrivRefresh")?.addEventListener("click", loadPrivacyOnly);
+document.getElementById("btnProtRefresh")?.addEventListener("click", () => {
+  loadProtection();
+  if (window.__platformMeta?.platform === "windows") loadAntivirusStatus(true);
+});
 
 document.getElementById("btnConsentAccept")?.addEventListener("click", async () => {
   try {

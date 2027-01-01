@@ -853,3 +853,5 @@ code { font-family: var(--mono); background: rgba(255,255,255,0.06); padding: 1p
 .vpn-cli-card strong { font-size: 13.5px; color: #f8fafc; }
 .vpn-cli-card .muted { font-size: 12px; }
 #vpnStatusChip.vpn-on { color: #34d399; border-color: rgba(16, 185, 129, 0.45); background: rgba(16, 185, 129, 0.14); }
+.chip.priv-active { color: #fbbf24; border-color: rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.14); }
+.chip.priv-idle { color: #34d399; border-color: rgba(16, 185, 129, 0.35); background: rgba(16, 185, 129, 0.10); }

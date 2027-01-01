@@ -37,7 +37,7 @@
         </div>
         <div>
           <div class="brand-name">BONJOHR <span>OPT</span></div>
-          <div class="brand-sub">Bazzite Optimizer · <span id="brandVersion">1.8.9</span></div>
+          <div class="brand-sub">Bazzite Optimizer · <span id="brandVersion">1.9.0</span></div>
         </div>
       </div>
 
@@ -61,6 +61,11 @@
           <span class="nav-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a15 15 0 0 1 0 18"/><path d="M12 3a15 15 0 0 0 0 18"/></svg>
           </span> Network &amp; VPN
+        </button>
+        <button class="nav-item" data-view="protection">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l7 4v6c0 5-3.5 9-7 10-3.5-1-7-5-7-10V6l7-4z"/><path d="M9 12l2 2 4-4"/></svg>
+          </span> Protection
         </button>
         <button class="nav-item" data-view="storage">
           <span class="nav-icon" aria-hidden="true">
@@ -492,6 +497,131 @@
         </div>
       </section>
 
+      <!-- PROTECTION -->
+      <section class="view" id="view-protection">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Security &amp; Health Overview</h2>
+              <p class="hint no-margin">System Health Score, antivirus / OS security status, and live camera &amp; microphone privacy monitor.</p>
+            </div>
+            <div class="btn-row">
+              <span class="chip" id="protScoreChip">Health Score: —</span>
+              <button class="btn-secondary" data-nav="overview">Open Health Score</button>
+              <button class="btn-secondary" id="btnProtRefresh">Refresh</button>
+            </div>
+          </div>
+          <div class="grid-4 tm-summary" style="grid-template-columns:repeat(4,minmax(0,1fr))">
+            <div class="card tm-stat">
+              <span class="stat-label" id="protSecLabel">Security</span>
+              <strong id="protSecVal">—</strong>
+            </div>
+            <div class="card tm-stat">
+              <span class="stat-label" id="protFwLabel">Firewall</span>
+              <strong id="protFwVal">—</strong>
+            </div>
+            <div class="card tm-stat">
+              <span class="stat-label">Camera Active</span>
+              <strong id="protCamCount">—</strong>
+            </div>
+            <div class="card tm-stat">
+              <span class="stat-label">Microphone Active</span>
+              <strong id="protMicCount">—</strong>
+            </div>
+          </div>
+        </div>
+
+        <!-- Windows-only Antivirus (Microsoft Defender) -->
+        <div class="card hidden" id="winAntivirusCard">
+          <div class="card-head">
+            <div>
+              <h2>Microsoft Defender Antivirus</h2>
+              <p class="hint no-margin">Powered by built-in Microsoft Defender — scan for threats, update definitions, and feed status directly into System Health Score.</p>
+            </div>
+            <div class="btn-row">
+              <span class="chip" id="avStatusChip">Checking…</span>
+              <button class="btn-secondary" id="btnAvRefresh">Refresh</button>
+            </div>
+          </div>
+          <div class="kv-grid" style="margin-bottom:14px">
+            <div class="kv"><span>Real-Time Protection</span><strong id="avRtp">—</strong></div>
+            <div class="kv"><span>Definitions Updated</span><strong id="avSigUpdated">—</strong></div>
+            <div class="kv"><span>Active Threats</span><strong id="avActiveThreats">—</strong></div>
+            <div class="kv"><span>Last Quick Scan</span><strong id="avLastQuick">—</strong></div>
+          </div>
+          <div class="btn-row" style="flex-wrap:wrap;margin-bottom:12px">
+            <button class="btn-primary" id="btnAvQuickScan">Quick Scan</button>
+            <button class="btn-secondary" id="btnAvFullScan">Full Scan</button>
+            <button class="btn-secondary" id="btnAvUpdateDefs">Update Definitions</button>
+            <button class="btn-secondary hidden" id="btnAvEnableRtp">Enable Real-Time</button>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;margin-bottom:14px;flex-wrap:wrap">
+            <input type="text" id="avCustomPath" class="search-input" placeholder="Custom folder or file path (e.g. C:\Users\You\Downloads)" style="flex:1;min-width:220px" />
+            <button class="btn-secondary" id="btnAvCustomScan">Scan Path</button>
+          </div>
+          <div>
+            <div style="font-size:12px;color:var(--muted);margin-bottom:6px;font-weight:600">Recent Threat Detections</div>
+            <div id="avThreatsList" class="settings-rows">
+              <div class="muted" style="font-size:12.5px">Loading threat history…</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Linux / Bazzite security summary -->
+        <div class="card" id="linuxSecurityCard">
+          <div class="card-head">
+            <div>
+              <h2>Linux Security Status</h2>
+              <p class="hint no-margin">Firewall, SELinux, Secure Boot, and ClamAV status on this system.</p>
+            </div>
+            <span class="chip" id="linuxSecChip">Bazzite / Linux</span>
+          </div>
+          <div class="kv-grid">
+            <div class="kv"><span>Firewall</span><strong id="lxFwVal">—</strong></div>
+            <div class="kv"><span>SELinux</span><strong id="lxSeLinuxVal">—</strong></div>
+            <div class="kv"><span>Secure Boot</span><strong id="lxSbVal">—</strong></div>
+            <div class="kv"><span>ClamAV Scanner</span><strong id="lxClamVal">—</strong></div>
+          </div>
+        </div>
+
+        <!-- Camera & Microphone Privacy Monitor (Windows & Linux) -->
+        <div class="card" id="privacyMonitorCard">
+          <div class="card-head">
+            <div>
+              <h2>Camera &amp; Microphone Privacy</h2>
+              <p class="hint no-margin">See which apps are using your camera or microphone right now, plus inactive apps with history or permission.</p>
+            </div>
+            <div class="btn-row">
+              <span class="chip" id="privCamChip">Camera: —</span>
+              <span class="chip" id="privMicChip">Mic: —</span>
+              <button class="btn-secondary" id="btnPrivRefresh">Refresh</button>
+            </div>
+          </div>
+          <div class="vpn-toolbar">
+            <div class="tab-group mini-tabs" id="privTabs">
+              <button class="tab active" data-priv-tab="active">Active Now</button>
+              <button class="tab" data-priv-tab="camera">All Camera Apps</button>
+              <button class="tab" data-priv-tab="mic">All Microphone Apps</button>
+            </div>
+          </div>
+          <div class="table-wrap vpn-table-wrap">
+            <table class="apps-table">
+              <thead>
+                <tr>
+                  <th style="width:32%">App / Process</th>
+                  <th style="width:16%">Device</th>
+                  <th style="width:16%">Status</th>
+                  <th style="width:36%">Details / Last Used</th>
+                </tr>
+              </thead>
+              <tbody id="privBody">
+                <tr><td colspan="4" class="muted">Scanning camera &amp; microphone activity…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
       <!-- STORAGE & TOOLS (includes Temp Cleanup) -->
       <section class="view" id="view-storage">
         <div class="card">
@@ -716,48 +846,12 @@
           <div class="profile-grid" id="profileGrid"></div>
         </div>
 
-        <!-- Windows-only Antivirus (Microsoft Defender) -->
-        <div class="card hidden" id="winAntivirusCard">
-          <div class="card-head">
-            <div>
-              <h2>Antivirus &amp; Malware Scan</h2>
-              <p class="hint no-margin">Powered by built-in Microsoft Defender — scan for threats, update definitions, and feed status directly into System Health Score.</p>
-            </div>
-            <div class="btn-row">
-              <span class="chip" id="avStatusChip">Checking…</span>
-              <button class="btn-secondary" id="btnAvRefresh">Refresh</button>
-            </div>
-          </div>
-          <div class="kv-grid" style="margin-bottom:14px">
-            <div class="kv"><span>Real-Time Protection</span><strong id="avRtp">—</strong></div>
-            <div class="kv"><span>Definitions Updated</span><strong id="avSigUpdated">—</strong></div>
-            <div class="kv"><span>Active Threats</span><strong id="avActiveThreats">—</strong></div>
-            <div class="kv"><span>Last Quick Scan</span><strong id="avLastQuick">—</strong></div>
-          </div>
-          <div class="btn-row" style="flex-wrap:wrap;margin-bottom:12px">
-            <button class="btn-primary" id="btnAvQuickScan">Quick Scan</button>
-            <button class="btn-secondary" id="btnAvFullScan">Full Scan</button>
-            <button class="btn-secondary" id="btnAvUpdateDefs">Update Definitions</button>
-            <button class="btn-secondary hidden" id="btnAvEnableRtp">Enable Real-Time</button>
-          </div>
-          <div style="display:flex;gap:8px;align-items:center;margin-bottom:14px;flex-wrap:wrap">
-            <input type="text" id="avCustomPath" class="search-input" placeholder="Custom folder or file path (e.g. C:\Users\You\Downloads)" style="flex:1;min-width:220px" />
-            <button class="btn-secondary" id="btnAvCustomScan">Scan Path</button>
-          </div>
-          <div>
-            <div style="font-size:12px;color:var(--muted);margin-bottom:6px;font-weight:600">Recent Threat Detections</div>
-            <div id="avThreatsList" class="settings-rows">
-              <div class="muted" style="font-size:12.5px">Loading threat history…</div>
-            </div>
-          </div>
-        </div>
-
         <!-- Windows-only System Repair Tools (DISM + SFC) -->
         <div class="card hidden" id="winRepairCard">
           <div class="card-head">
             <div>
               <h2>Repair Windows</h2>
-              <p class="hint no-margin">Scans and repairs corrupted system files using <code>DISM /RestoreHealth</code> and <code>sfc /scannow</code> (requires Administrator). For network stack reset, use <strong>Repair Network</strong> inside Boost &amp; RAM.</p>
+              <p class="hint no-margin">Scans and repairs corrupted system files using <code>DISM /RestoreHealth</code> and <code>sfc /scannow</code> (requires Administrator). For network stack reset, use <strong>Repair Network</strong> inside Network &amp; VPN.</p>
             </div>
             <div class="btn-row">
               <button class="btn-primary" id="btnWinRepair">Repair Windows</button>
@@ -1047,12 +1141,12 @@
               </div>
               <div class="btn-row">
                 <span class="chip" id="githubStatusChip">GitHub: Not linked</span>
-                <span class="chip emerald-chip" id="appVersionBadge">V1.8.9</span>
+                <span class="chip emerald-chip" id="appVersionBadge">V1.9.0</span>
               </div>
             </div>
             <div class="update-box">
               <div class="update-status-row">
-                <strong id="appUpdateHeadline">Bonjohr Optimizer 1.8.9</strong>
+                <strong id="appUpdateHeadline">Bonjohr Optimizer 1.9.0</strong>
                 <div class="btn-row">
                   <button class="btn-secondary" id="btnCheckProgramUpdate">Check Updates</button>
                   <button class="btn-secondary" id="btnSyncGitHub">Sync</button>

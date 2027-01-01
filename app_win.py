@@ -45,15 +45,15 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = (BASE_DIR / "web").resolve()
 AUTH_TOKEN = secrets.token_urlsafe(24)
 
-APP_VERSION = "1.8.9"
-APP_VERSION_LABEL = "1.8.9"
+APP_VERSION = "1.9.0"
+APP_VERSION_LABEL = "1.9.0"
 DEFAULT_GITHUB_REPO = "Mazen-bonjohr/bonjohr-optimizer"
 APP_CHANGELOG = [
-    "Added dedicated Network & VPN main section (DNS switcher, network repair, VPN & country switcher, DNS flush) and kept Boost & RAM focused on RAM & boost",
-    "Added VPN & Country Switcher with free VPNGate servers (US prioritized), WireGuard/OpenVPN import, CLI detection, and zero-storage one-time OpenVPN login",
-    "Fixed Live Memory Breakdown double-counting (Active Used + Disk Cache / Buffers + Free now matches total RAM)",
-    "Removed Active GPU Apps card and GPU Apps tab from Task Manager",
-    "Improved Windows DNS switching to target the active default-route adapter with clear admin error messages",
+    "Added dedicated Protection main section combining System Health Score, Microsoft Defender (Windows), Linux Security Status (Bazzite), and Camera & Microphone Privacy Monitor",
+    "Added live Camera & Microphone app monitor (active right now + inactive/permitted apps) for both Windows (ConsentStore registry) and Bazzite (PipeWire/PulseAudio & /dev/video*)",
+    "Moved Microsoft Defender Antivirus card into Protection and wired System Health Score Defender chips directly to it",
+    "Added dedicated Network & VPN main section with free VPNGate servers (US prioritized), WireGuard/OpenVPN import, CLI detection, and zero-storage one-time OpenVPN login",
+    "Fixed Live Memory Breakdown double-counting and removed GPU Apps from Task Manager",
 ]
 
 LOCALAPPDATA = Path(os.environ.get("LOCALAPPDATA") or (HOME / "AppData" / "Local"))
@@ -3710,6 +3710,130 @@ def delete_vpn_profile(profile_uuid: str) -> tuple[bool, int, dict[str, Any]]:
     return True, 200, {"ok": True, "message": f"Removed {fp.stem}."}
 
 
+# ---------------------------------------------------------------------------
+# Protection & Privacy Monitor (Camera/Mic ConsentStore + Firewall status)
+# ---------------------------------------------------------------------------
+def _filetime_to_str(ft: int) -> str:
+    if not ft or ft <= 116444736000000000:
+        return "Never used"
+    try:
+        ts = (ft - 116444736000000000) / 10_000_000.0
+        return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))
+    except (OSError, ValueError, OverflowError):
+        return "Unknown"
+
+
+def _friendly_win_cap_name(sub_name: str, non_packaged: bool) -> str:
+    if non_packaged:
+        decoded = sub_name.replace("#", "\\")
+        return Path(decoded).name or sub_name
+    return sub_name.split("_", 1)[0]
+
+
+def _read_win_consent_store(device: str) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    if winreg is None:
+        return items
+    base_key = rf"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\{device}"
+    def scan(path: str, non_packaged: bool) -> None:
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path) as k:
+                idx = 0
+                while True:
+                    try:
+                        sub = winreg.EnumKey(k, idx)
+                        idx += 1
+                    except OSError:
+                        break
+                    if not non_packaged and sub.lower() == "nonpackaged":
+                        scan(path + r"\NonPackaged", True)
+                        continue
+                    try:
+                        with winreg.OpenKey(k, sub) as sk:
+                            try:
+                                val, _ = winreg.QueryValueEx(sk, "Value")
+                            except OSError:
+                                val = "Allow"
+                            try:
+                                start_ft, _ = winreg.QueryValueEx(sk, "LastUsedTimeStart")
+                                start_ft = int(start_ft or 0)
+                            except (OSError, ValueError, TypeError):
+                                start_ft = 0
+                            try:
+                                stop_ft, _ = winreg.QueryValueEx(sk, "LastUsedTimeStop")
+                                stop_ft = int(stop_ft or 0)
+                            except (OSError, ValueError, TypeError):
+                                stop_ft = 0
+                            name = _friendly_win_cap_name(sub, non_packaged)
+                            if _is_excluded_startup_entry(name, sub):
+                                continue
+                            active = start_ft > 0 and stop_ft == 0
+                            allowed = str(val).lower() != "deny"
+                            items.append({
+                                "name": name,
+                                "device": device,
+                                "active": active,
+                                "pid": 0,
+                                "detail": ("Allowed" if allowed else "Blocked") + (" · Desktop app" if non_packaged else " · Store app"),
+                                "last_used": "Now" if active else _filetime_to_str(stop_ft or start_ft),
+                                "allowed": allowed,
+                                "_sort_ts": max(start_ft, stop_ft),
+                            })
+                    except OSError:
+                        continue
+        except OSError:
+            return
+    scan(base_key, False)
+    items.sort(key=lambda x: (not x["active"], -x.pop("_sort_ts", 0), x["name"].lower()))
+    return items
+
+
+def get_privacy_status() -> dict[str, Any]:
+    cam_apps = _read_win_consent_store("webcam")
+    mic_apps = _read_win_consent_store("microphone")
+    for c in cam_apps:
+        c["device"] = "camera"
+    cam_active = [x for x in cam_apps if x["active"]]
+    mic_active = [x for x in mic_apps if x["active"]]
+    return {
+        "platform": "windows",
+        "camera_active": cam_active,
+        "mic_active": mic_active,
+        "camera_apps": cam_apps,
+        "mic_apps": mic_apps,
+        "camera_count": len(cam_active),
+        "mic_count": len(mic_active),
+    }
+
+
+def _get_win_firewall_state() -> tuple[bool, str]:
+    rc, out, _ = run_ps(
+        "try { $p = Get-NetFirewallProfile -ErrorAction Stop; "
+        "$on = ($p | Where-Object { $_.Enabled }).Count; "
+        "\"$on/$($p.Count)\" } catch { 'unknown' }",
+        timeout=6,
+    )
+    if rc == 0 and out and "/" in out:
+        try:
+            on_s, total_s = out.strip().split("/", 1)
+            on_n, total_n = int(on_s), int(total_s)
+            return on_n > 0, ("Enabled" if on_n == total_n else f"{on_n}/{total_n} profiles on" if on_n > 0 else "Disabled")
+        except ValueError:
+            pass
+    return False, "Unknown"
+
+
+def get_protection_status() -> dict[str, Any]:
+    fw_ok, fw_state = get_cached("win_firewall", 30.0, _get_win_firewall_state)
+    return {
+        "platform": "windows",
+        "firewall_enabled": fw_ok,
+        "firewall_state": fw_state,
+        "secure_boot": get_cached("secure_boot", 30.0, get_secure_boot_state),
+        "privacy": get_privacy_status(),
+    }
+
+
 def _get_hardware_specs_uncached() -> dict[str, Any]:
     cpu = platform.processor() or "Unknown CPU"
     board = "Unknown"
@@ -4675,6 +4799,10 @@ class BonjohrWinHandler(BaseHTTPRequestHandler):
         elif path == "/api/vpn/vpngate":
             qs = urllib.parse.parse_qs(parsed.query)
             self.send_json(get_vpngate_servers(refresh=qs.get("refresh", ["0"])[0] == "1"))
+        elif path == "/api/protection/status":
+            self.send_json(get_protection_status())
+        elif path == "/api/protection/privacy":
+            self.send_json(get_privacy_status())
         elif path == "/api/network/ports":
             self.send_json({"items": get_active_ports()})
         elif path == "/api/hardware/specs":

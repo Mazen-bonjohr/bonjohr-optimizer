@@ -37,15 +37,15 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = (BASE_DIR / "web").resolve()
 AUTH_TOKEN = secrets.token_urlsafe(24)
 
-APP_VERSION = "1.8.9"
-APP_VERSION_LABEL = "1.8.9"
+APP_VERSION = "1.9.0"
+APP_VERSION_LABEL = "1.9.0"
 DEFAULT_GITHUB_REPO = "Mazen-bonjohr/bonjohr-optimizer"
 APP_CHANGELOG = [
-    "Added dedicated Network & VPN main section (DNS switcher, network repair, VPN & country switcher, DNS flush) and kept Boost & RAM focused on RAM & boost",
-    "Added VPN & Country Switcher with free VPNGate servers (US prioritized), WireGuard/OpenVPN import, CLI detection, and zero-storage one-time OpenVPN login",
-    "Fixed Live Memory Breakdown double-counting (Active Used + Disk Cache / Buffers + Free now matches total RAM)",
-    "Removed Active GPU Apps card and GPU Apps tab from Task Manager",
-    "Improved cross-system DNS switching, NetworkManager UUID/escaping handling, and graceful fallbacks when resolvectl or tuned-adm are missing",
+    "Added dedicated Protection main section combining System Health Score, Microsoft Defender (Windows), Linux Security Status (Bazzite), and Camera & Microphone Privacy Monitor",
+    "Added live Camera & Microphone app monitor (active right now + inactive/permitted apps) for both Windows (ConsentStore registry) and Bazzite (PipeWire/PulseAudio & /dev/video*)",
+    "Moved Microsoft Defender Antivirus card into Protection and wired System Health Score Defender chips directly to it",
+    "Added dedicated Network & VPN main section with free VPNGate servers (US prioritized), WireGuard/OpenVPN import, CLI detection, and zero-storage one-time OpenVPN login",
+    "Fixed Live Memory Breakdown double-counting and removed GPU Apps from Task Manager",
 ]
 
 APP_CFG_PATH = HOME / ".config" / "bonjohr-optimizer" / "settings.json"
@@ -3429,6 +3429,258 @@ def delete_vpn_profile(profile_uuid: str) -> tuple[bool, int, dict[str, Any]]:
     return True, 200, {"ok": True, "message": f"Removed {match['name']}."}
 
 
+# ---------------------------------------------------------------------------
+# Protection & Privacy Monitor (Security status + Camera/Mic usage on Linux)
+# ---------------------------------------------------------------------------
+_privacy_lock = threading.Lock()
+_privacy_history: dict[tuple[str, str], dict[str, Any]] = {}
+
+
+def _proc_display_name(pid: int) -> str:
+    try:
+        comm = Path(f"/proc/{pid}/comm").read_text(encoding="utf-8", errors="ignore").strip()
+        if comm:
+            return comm
+    except OSError:
+        pass
+    return f"pid-{pid}"
+
+
+def _scan_flatpak_media_perms() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    cam: list[dict[str, Any]] = []
+    mic: list[dict[str, Any]] = []
+    if not shutil.which("flatpak"):
+        return cam, mic
+    rc, out, _ = run_cmd(["flatpak", "list", "--app", "--columns=name,application"], timeout=8)
+    if rc != 0 or not out:
+        return cam, mic
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) < 2:
+            continue
+        name, app_id = parts[0].strip(), parts[1].strip()
+        if not app_id or _is_excluded_app(name, app_id):
+            continue
+        prc, pout, _ = run_cmd(["flatpak", "info", "--show-permissions", app_id], timeout=4)
+        if prc != 0 or not pout:
+            continue
+        low = pout.lower()
+        has_cam = bool(re.search(r"devices=.*(\ball\b|camera)", low))
+        has_mic = bool(re.search(r"sockets=.*(pulseaudio|pipewire)", low))
+        if has_cam:
+            cam.append({"name": name or app_id, "id": app_id, "detail": "Flatpak permission (camera/devices)"})
+        if has_mic:
+            mic.append({"name": name or app_id, "id": app_id, "detail": "Flatpak permission (audio/mic)"})
+    return cam, mic
+
+
+def get_privacy_status() -> dict[str, Any]:
+    now_str = time.strftime("%H:%M:%S")
+    cam_active: dict[str, dict[str, Any]] = {}
+    mic_active: dict[str, dict[str, Any]] = {}
+
+    # 1. Active camera via /proc/[pid]/fd -> /dev/video*
+    #    Active mic fallback via /proc/[pid]/fd -> /dev/snd/pcm*c
+    my_uid = os.getuid() if hasattr(os, "getuid") else -1
+    try:
+        for entry in os.scandir("/proc"):
+            if not entry.name.isdigit():
+                continue
+            pid = int(entry.name)
+            try:
+                if my_uid >= 0 and entry.stat().st_uid != my_uid:
+                    continue
+            except OSError:
+                continue
+            fd_dir = f"/proc/{pid}/fd"
+            try:
+                fds = os.listdir(fd_dir)
+            except OSError:
+                continue
+            for fd in fds:
+                try:
+                    target = os.readlink(f"{fd_dir}/{fd}")
+                except OSError:
+                    continue
+                if target.startswith("/dev/video"):
+                    pname = _proc_display_name(pid)
+                    if not _is_excluded_app(pname, str(pid)):
+                        cam_active[pname.lower()] = {
+                            "name": pname,
+                            "device": "camera",
+                            "active": True,
+                            "pid": pid,
+                            "detail": target,
+                            "last_used": "Now",
+                            "allowed": True,
+                        }
+                elif target.startswith("/dev/snd/pcm") and target.endswith("c"):
+                    pname = _proc_display_name(pid)
+                    if pname.lower() not in ("pipewire", "wireplumber", "pulseaudio") and not _is_excluded_app(pname, str(pid)):
+                        mic_active.setdefault(pname.lower(), {
+                            "name": pname,
+                            "device": "microphone",
+                            "active": True,
+                            "pid": pid,
+                            "detail": target,
+                            "last_used": "Now",
+                            "allowed": True,
+                        })
+    except OSError:
+        pass
+
+    # 2. Active mic via pactl (ignores .monitor loopback sources so visualizers aren't flagged!)
+    if shutil.which("pactl"):
+        monitor_ids: set[str] = set()
+        src_rc, src_out, _ = run_cmd(["pactl", "list", "sources", "short"], timeout=4)
+        if src_rc == 0 and src_out:
+            for line in src_out.splitlines():
+                cols = line.split("\t")
+                if len(cols) >= 2 and ".monitor" in cols[1]:
+                    monitor_ids.add(cols[0].strip())
+        so_rc, so_out, _ = run_cmd(["pactl", "list", "source-outputs"], timeout=4)
+        if so_rc == 0 and so_out:
+            blocks = re.split(r"(?m)^Source Output #", so_out)
+            for blk in blocks[1:]:
+                m_src = re.search(r"^\s*Source:\s*(\d+)", blk, re.M)
+                if m_src and m_src.group(1) in monitor_ids:
+                    continue
+                if re.search(r"^\s*Corked:\s*yes\b", blk, re.M | re.I):
+                    continue
+                m_app = re.search(r'application\.name\s*=\s*"([^"]+)"', blk)
+                m_bin = re.search(r'application\.process\.binary\s*=\s*"([^"]+)"', blk)
+                m_pid = re.search(r'application\.process\.id\s*=\s*"(\d+)"', blk)
+                name = (m_app.group(1) if m_app else (m_bin.group(1) if m_bin else "Unknown app")).strip()
+                pid = int(m_pid.group(1)) if m_pid else 0
+                if _is_excluded_app(name, m_bin.group(1) if m_bin else ""):
+                    continue
+                mic_active[name.lower()] = {
+                    "name": name,
+                    "device": "microphone",
+                    "active": True,
+                    "pid": pid,
+                    "detail": f"PID {pid} · PipeWire" if pid else "PipeWire stream",
+                    "last_used": "Now",
+                    "allowed": True,
+                }
+
+    # 3. Active PipeWire camera streams via pw-dump (handles Portal/Flatpak cameras)
+    if shutil.which("pw-dump"):
+        pw_rc, pw_out, _ = run_cmd(["pw-dump"], timeout=4)
+        if pw_rc == 0 and pw_out:
+            try:
+                nodes = json.loads(pw_out)
+                for obj in nodes:
+                    info = obj.get("info") or {}
+                    if str(info.get("state") or "").lower() != "running":
+                        continue
+                    props = info.get("props") or {}
+                    mc = str(props.get("media.class") or "")
+                    if "Stream/Input/Video" in mc:
+                        name = str(props.get("application.name") or props.get("node.name") or "Camera app").strip()
+                        pid = int(props.get("application.process.id") or 0)
+                        if not _is_excluded_app(name, ""):
+                            cam_active[name.lower()] = {
+                                "name": name,
+                                "device": "camera",
+                                "active": True,
+                                "pid": pid,
+                                "detail": f"PID {pid} · PipeWire" if pid else "PipeWire video stream",
+                                "last_used": "Now",
+                                "allowed": True,
+                            }
+            except Exception:
+                pass
+
+    # Update session history so recently active apps show up under Inactive
+    with _privacy_lock:
+        for dev, active_map in (("camera", cam_active), ("microphone", mic_active)):
+            for k, item in active_map.items():
+                _privacy_history[(dev, k)] = {**item, "last_seen": now_str}
+
+        hist_cam = [
+            {**v, "active": False, "last_used": f"Last seen {v['last_seen']}"}
+            for (d, k), v in _privacy_history.items()
+            if d == "camera" and k not in cam_active
+        ]
+        hist_mic = [
+            {**v, "active": False, "last_seen": v["last_seen"], "last_used": f"Last seen {v['last_seen']}"}
+            for (d, k), v in _privacy_history.items()
+            if d == "microphone" and k not in mic_active
+        ]
+
+    # Add cached Flatpak permitted apps as Inactive entries (without duplicating active/history entries)
+    fp_cam, fp_mic = get_cached("flatpak_media_perms", 120.0, _scan_flatpak_media_perms)
+    cam_keys = set(cam_active.keys()) | {x["name"].lower() for x in hist_cam}
+    mic_keys = set(mic_active.keys()) | {x["name"].lower() for x in hist_mic}
+    for f in fp_cam:
+        if f["name"].lower() not in cam_keys:
+            hist_cam.append({
+                "name": f["name"],
+                "device": "camera",
+                "active": False,
+                "pid": 0,
+                "detail": f["detail"],
+                "last_used": "Inactive",
+                "allowed": True,
+            })
+    for f in fp_mic:
+        if f["name"].lower() not in mic_keys:
+            hist_mic.append({
+                "name": f["name"],
+                "device": "microphone",
+                "active": False,
+                "pid": 0,
+                "detail": f["detail"],
+                "last_used": "Inactive",
+                "allowed": True,
+            })
+
+    cam_active_list = sorted(cam_active.values(), key=lambda x: x["name"].lower())
+    mic_active_list = sorted(mic_active.values(), key=lambda x: x["name"].lower())
+    hist_cam.sort(key=lambda x: x["name"].lower())
+    hist_mic.sort(key=lambda x: x["name"].lower())
+    return {
+        "platform": "linux",
+        "camera_active": cam_active_list,
+        "mic_active": mic_active_list,
+        "camera_apps": cam_active_list + hist_cam,
+        "mic_apps": mic_active_list + hist_mic,
+        "camera_count": len(cam_active_list),
+        "mic_count": len(mic_active_list),
+    }
+
+
+def get_protection_status() -> dict[str, Any]:
+    fw_state = "unknown"
+    fw_ok = False
+    if shutil.which("firewall-cmd"):
+        rc, out, _ = run_cmd(["firewall-cmd", "--state"], timeout=4)
+        fw_state = (out or "stopped").strip()
+        fw_ok = rc == 0 and fw_state.lower() == "running"
+    elif shutil.which("ufw"):
+        rc, out, _ = run_cmd(["ufw", "status"], timeout=4)
+        low = (out or "").lower()
+        fw_ok = rc == 0 and "status: active" in low
+        fw_state = "active" if fw_ok else "inactive"
+    selinux = "unknown"
+    if shutil.which("getenforce"):
+        rc, out, _ = run_cmd(["getenforce"], timeout=4)
+        if rc == 0 and out:
+            selinux = out.strip()
+    sb = get_cached("secure_boot", 15.0, get_secure_boot_state)
+    clamav = bool(shutil.which("clamscan"))
+    return {
+        "platform": "linux",
+        "firewall_state": fw_state,
+        "firewall_enabled": fw_ok,
+        "selinux": selinux,
+        "secure_boot": sb,
+        "clamav_installed": clamav,
+        "privacy": get_privacy_status(),
+    }
+
+
 def _get_hardware_specs_uncached() -> dict[str, Any]:
     cpu = "Unknown CPU"
     try:
@@ -4394,6 +4646,10 @@ class BonjohrHandler(BaseHTTPRequestHandler):
             qs = urllib.parse.parse_qs(parsed.query)
             refresh = qs.get("refresh", ["0"])[0] == "1"
             self.send_json(get_vpngate_servers(refresh=refresh))
+        elif path == "/api/protection/status":
+            self.send_json(get_protection_status())
+        elif path == "/api/protection/privacy":
+            self.send_json(get_privacy_status())
         elif path == "/api/network/ports":
             self.send_json({"items": get_active_ports()})
         elif path == "/api/hardware/specs":
