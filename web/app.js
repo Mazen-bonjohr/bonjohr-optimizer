@@ -363,6 +363,7 @@ function pollJob(jobId, onDone) {
       activeJobPolls.delete(jobId);
       syncActivityDot();
       toast(err.message, "err");
+      if (onDone) onDone({ status: "error", error: err.message, logs: [] });
     }
   };
   const timer = setInterval(tick, 600);
