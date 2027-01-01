@@ -34,10 +34,8 @@ from typing import Any
 
 from core.runtime import (
     BoostLog,
-    extract_checksum_for_asset,
     setup_logger,
     start_safe_daemon,
-    verify_sha256,
 )
 
 HOME = Path.home().resolve()
@@ -872,12 +870,6 @@ def _collect_all_processes_uncached() -> list[dict[str, Any]]:
 
 def _collect_all_processes() -> list[dict[str, Any]]:
     return get_cached("all_procs", 1.5, _collect_all_processes_uncached)
-
-
-def get_top_processes() -> list[dict[str, Any]]:
-    rows = _collect_all_processes()
-    rows.sort(key=lambda r: r["rss_mb"], reverse=True)
-    return rows[:10]
 
 
 _PROTECTED_PROC_NAMES = {
@@ -2994,11 +2986,6 @@ def _get_active_nm_connection_info() -> tuple[str, str]:
         if fallback is None and ctype in ("bridge", "bond", "pppoe"):
             fallback = (uuid, name)
     return preferred or fallback or ("", "")
-
-
-def _get_active_nm_connection() -> str:
-    _, name = _get_active_nm_connection_info()
-    return name
 
 
 def _flush_dns_cache(job_id: str, timeout: int = 15) -> int:

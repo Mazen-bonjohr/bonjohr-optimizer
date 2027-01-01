@@ -2304,7 +2304,19 @@ document.getElementById("winClose").addEventListener("click", async () => {
 // F6 shortcut to restart Bonjohr Optimizer (Windows WebView2 & Bazzite/Linux)
 let _restartingApp = false;
 window.addEventListener("keydown", (e) => {
-  if (e.key === "F6" && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+  const key = e.key || "";
+  const low = key.toLowerCase();
+  const hasMod = e.ctrlKey || e.metaKey;
+  const target = e.target;
+  const isEditable =
+    target instanceof HTMLElement &&
+    (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable);
+
+  // Allowed app hotkeys: F5 (reload), F6 (restart Bonjohr Optimizer)
+  if (key === "F5" && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+    return;
+  }
+  if (key === "F6" && !e.ctrlKey && !e.altKey && !e.shiftKey) {
     e.preventDefault();
     if (_restartingApp) return;
     _restartingApp = true;
@@ -2317,8 +2329,33 @@ window.addEventListener("keydown", (e) => {
         toast(`Failed to restart: ${err?.message || "unknown error"}`, "err");
       });
     }
+    return;
   }
-});
+
+  // Block other browser function keys (F1-F4, F7-F12)
+  if (/^F([1-4]|7|8|9|10|11|12)$/.test(key)) {
+    e.preventDefault();
+    e.stopPropagation();
+    return;
+  }
+
+  // Block browser Alt navigation/menu keys (keep Alt+F4 / OS shortcuts)
+  if (e.altKey && !hasMod && ["arrowleft", "arrowright", "home", "d", "e", "f"].includes(low)) {
+    e.preventDefault();
+    e.stopPropagation();
+    return;
+  }
+
+  // Block Chrome Ctrl/Cmd shortcuts except standard editing inside inputs (and Ctrl+C for copying text)
+  if (hasMod) {
+    const isEditCombo = isEditable && ["a", "c", "v", "x", "z", "y", "backspace", "delete", "arrowleft", "arrowright", "home", "end"].includes(low);
+    const isCopy = low === "c" && !e.shiftKey && !e.altKey;
+    if (!isEditCombo && !isCopy) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }
+}, true);
 
 let _discordClientId = "";
 let _discordLargeImage = "";
@@ -4116,18 +4153,6 @@ function renderPrivacyMonitor() {
     })
     .join("");
 }
-
-function switchProtectionTab(_tab) {
-  document.getElementById("protSec-security")?.classList.remove("hidden");
-  loadProtection();
-  if (window.__platformMeta?.platform === "windows") loadAntivirusStatus();
-}
-
-document.getElementById("protectionTabs")?.addEventListener("click", (e) => {
-  const btn = e.target.closest("[data-prot-tab]");
-  if (!btn) return;
-  switchProtectionTab(btn.dataset.protTab);
-});
 
 document.getElementById("privTabs")?.addEventListener("click", (e) => {
   const tab = e.target.closest("[data-priv-tab]");
