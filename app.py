@@ -37,15 +37,16 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = (BASE_DIR / "web").resolve()
 AUTH_TOKEN = secrets.token_urlsafe(24)
 
-APP_VERSION = "1.9.1"
-APP_VERSION_LABEL = "1.9.1"
+APP_VERSION = "1.9.2"
+APP_VERSION_LABEL = "1.9.2"
 DEFAULT_GITHUB_REPO = "Mazen-bonjohr/bonjohr-optimizer"
 APP_CHANGELOG = [
+    "Added nvml.dll ctypes GPU & per-process telemetry on Windows (with nvidia-smi fallback) and raised CPU WMI cache TTL to 15s (PowerShell kept for WMI temps/clocks)",
+    "Added automated Bazzite & Windows edition packager with strict version/changelog parity checks",
     "Added Auto Game Mode (desktop Windows auto-adds/uses Ultimate Performance, skips laptops, never falls back to High Performance, and never reverts Ultimate/Performance plans)",
     "Minimize to tray now closes Chrome on Linux (~700 MB RAM freed), with lighter Chrome flags and Game Mode Boost in the tray menu",
     "Replaced nvidia-smi and ps polling on Linux with NVML ctypes + direct /proc reader + cmdline/GPU caching (~41x faster warm stats)",
     "Moved Startup Apps tab from Protection into App Manager and added live Game Mode badge + flicker-free in-place Task Manager updates",
-    "Added one-shot smart RAM trim on game launch (RAM >= 75%), boost history log (/api/boost/log), and Bazzite health checks (zram, PipeWire RT, shader cache)",
 ]
 
 APP_CFG_PATH = HOME / ".config" / "bonjohr-optimizer" / "settings.json"

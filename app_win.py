@@ -45,15 +45,16 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = (BASE_DIR / "web").resolve()
 AUTH_TOKEN = secrets.token_urlsafe(24)
 
-APP_VERSION = "1.9.1"
-APP_VERSION_LABEL = "1.9.1"
+APP_VERSION = "1.9.2"
+APP_VERSION_LABEL = "1.9.2"
 DEFAULT_GITHUB_REPO = "Mazen-bonjohr/bonjohr-optimizer"
 APP_CHANGELOG = [
+    "Added nvml.dll ctypes GPU & per-process telemetry on Windows (with nvidia-smi fallback) and raised CPU WMI cache TTL to 15s (PowerShell kept for WMI temps/clocks)",
+    "Added automated Bazzite & Windows edition packager with strict version/changelog parity checks",
     "Added Auto Game Mode (desktop Windows auto-adds/uses Ultimate Performance, skips laptops, never falls back to High Performance, and never reverts Ultimate/Performance plans)",
     "Minimize to tray now closes Chrome on Linux (~700 MB RAM freed), with lighter Chrome flags and Game Mode Boost in the tray menu",
     "Replaced nvidia-smi and ps polling on Linux with NVML ctypes + direct /proc reader + cmdline/GPU caching (~41x faster warm stats)",
     "Moved Startup Apps tab from Protection into App Manager and added live Game Mode badge + flicker-free in-place Task Manager updates",
-    "Added one-shot smart RAM trim on game launch (RAM >= 75%), boost history log (/api/boost/log), and Bazzite health checks (zram, PipeWire RT, shader cache)",
 ]
 
 LOCALAPPDATA = Path(os.environ.get("LOCALAPPDATA") or (HOME / "AppData" / "Local"))
@@ -449,7 +450,113 @@ def read_uptime() -> str:
         return "—"
 
 
+class _NvmlUtil(ctypes.Structure):
+    _fields_ = [("gpu", ctypes.c_uint), ("memory", ctypes.c_uint)]
+
+
+class _NvmlMem(ctypes.Structure):
+    _fields_ = [
+        ("total", ctypes.c_ulonglong),
+        ("free", ctypes.c_ulonglong),
+        ("used", ctypes.c_ulonglong),
+    ]
+
+
+class _NvmlProc(ctypes.Structure):
+    _fields_ = [
+        ("pid", ctypes.c_uint),
+        ("usedGpuMemory", ctypes.c_ulonglong),
+        ("gpuInstanceId", ctypes.c_uint),
+        ("computeInstanceId", ctypes.c_uint),
+    ]
+
+
+class _NvmlProcUtil(ctypes.Structure):
+    _fields_ = [
+        ("pid", ctypes.c_uint),
+        ("timeStamp", ctypes.c_ulonglong),
+        ("smUtil", ctypes.c_uint),
+        ("memUtil", ctypes.c_uint),
+        ("encUtil", ctypes.c_uint),
+        ("decUtil", ctypes.c_uint),
+    ]
+
+
+_nvml_lock = threading.Lock()
+_nvml_lib: Any = None
+_nvml_dev: Any = None
+_nvml_failed = False
+_nvml_last_ts = 0
+
+
+def _nvml_get_device() -> tuple[Any, Any] | tuple[None, None]:
+    global _nvml_lib, _nvml_dev, _nvml_failed
+    if _nvml_failed or os.name != "nt":
+        return None, None
+    with _nvml_lock:
+        if _nvml_failed:
+            return None, None
+        if _nvml_lib is not None and _nvml_dev is not None:
+            return _nvml_lib, _nvml_dev
+        for dll_name in ("nvml.dll", r"C:\Windows\System32\nvml.dll"):
+            try:
+                lib = ctypes.CDLL(dll_name)
+                if lib.nvmlInit_v2() != 0:
+                    continue
+                dev = ctypes.c_void_p()
+                if lib.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(dev)) != 0:
+                    continue
+                _nvml_lib = lib
+                _nvml_dev = dev
+                return lib, dev
+            except Exception:
+                continue
+        _nvml_failed = True
+        return None, None
+
+
+def _read_gpu_nvml() -> dict[str, Any] | None:
+    nvml, dev = _nvml_get_device()
+    if not nvml or not dev:
+        return None
+    try:
+        name = ctypes.create_string_buffer(96)
+        drv = ctypes.create_string_buffer(80)
+        temp = ctypes.c_uint(0)
+        util = _NvmlUtil()
+        mem = _NvmlMem()
+        power = ctypes.c_uint(0)
+        plim = ctypes.c_uint(0)
+        with _nvml_lock:
+            if nvml.nvmlDeviceGetMemoryInfo(dev, ctypes.byref(mem)) != 0:
+                return None
+            nvml.nvmlDeviceGetName(dev, name, 96)
+            nvml.nvmlSystemGetDriverVersion(drv, 80)
+            nvml.nvmlDeviceGetTemperature(dev, 0, ctypes.byref(temp))
+            nvml.nvmlDeviceGetUtilizationRates(dev, ctypes.byref(util))
+            nvml.nvmlDeviceGetPowerUsage(dev, ctypes.byref(power))
+            nvml.nvmlDeviceGetPowerManagementLimit(dev, ctypes.byref(plim))
+        mem_used_mb = int(mem.used // (1024 * 1024))
+        mem_total_mb = int(mem.total // (1024 * 1024))
+        return {
+            "name": name.value.decode("utf-8", errors="ignore").strip(),
+            "driver": drv.value.decode("utf-8", errors="ignore").strip(),
+            "temp_c": int(temp.value),
+            "util_pct": int(util.gpu),
+            "vram_used_mb": mem_used_mb,
+            "vram_total_mb": mem_total_mb,
+            "vram_pct": round((mem.used / mem.total) * 100, 1) if mem.total else 0.0,
+            "power_w": round(power.value / 1000.0, 1),
+            "power_limit_w": round(plim.value / 1000.0, 1),
+        }
+    except Exception:
+        return None
+
+
 def _read_gpu_uncached() -> dict[str, Any] | None:
+    nv = _read_gpu_nvml()
+    if nv is not None:
+        return nv
     rc, out, _ = run_cmd(
         [
             "nvidia-smi",
@@ -497,8 +604,92 @@ def _parse_pmon_int(val: str) -> int:
         return 0
 
 
+def _read_gpu_processes_nvml() -> dict[int, dict[str, Any]] | None:
+    global _nvml_last_ts
+    nvml, dev = _nvml_get_device()
+    if not nvml or not dev:
+        return None
+    result: dict[int, dict[str, Any]] = {}
+    try:
+        with _nvml_lock:
+            for fn_name, gtype in (
+                ("nvmlDeviceGetGraphicsRunningProcesses_v3", "G"),
+                ("nvmlDeviceGetComputeRunningProcesses_v3", "C"),
+            ):
+                fn = getattr(nvml, fn_name, None)
+                if fn is None:
+                    continue
+                cnt = ctypes.c_uint(0)
+                fn(dev, ctypes.byref(cnt), None)
+                if cnt.value <= 0:
+                    continue
+                cap = cnt.value + 16
+                cnt = ctypes.c_uint(cap)
+                arr = (_NvmlProc * cap)()
+                if fn(dev, ctypes.byref(cnt), arr) != 0:
+                    continue
+                for i in range(cnt.value):
+                    pid = int(arr[i].pid)
+                    raw_mem = int(arr[i].usedGpuMemory)
+                    fb = raw_mem // (1024 * 1024) if 0 < raw_mem < (1 << 60) else 0
+                    prev = result.get(pid)
+                    if prev:
+                        prev["vram_mb"] += fb
+                        if gtype not in prev["gpu_type"]:
+                            prev["gpu_type"] += gtype
+                    else:
+                        result[pid] = {
+                            "gpu_pct": 0,
+                            "gpu_mem_pct": 0,
+                            "vram_mb": fb,
+                            "gpu_type": gtype,
+                            "gpu_cmd": "",
+                        }
+            now_us = int(time.time() * 1_000_000)
+            since_us = _nvml_last_ts if _nvml_last_ts and (now_us - _nvml_last_ts) < 10_000_000 else now_us - 5_000_000
+            cap = 128
+            for _ in range(3):
+                cnt = ctypes.c_uint(cap)
+                uarr = (_NvmlProcUtil * cap)()
+                rc = nvml.nvmlDeviceGetProcessUtilization(
+                    dev, uarr, ctypes.byref(cnt), ctypes.c_ulonglong(max(0, since_us))
+                )
+                if rc == 7 and cnt.value > cap:
+                    cap = int(cnt.value) + 32
+                    continue
+                if rc == 0:
+                    max_ts = since_us
+                    for i in range(cnt.value):
+                        pid = int(uarr[i].pid)
+                        ts = int(uarr[i].timeStamp)
+                        if ts > max_ts:
+                            max_ts = ts
+                        sm = int(uarr[i].smUtil)
+                        mbw = int(uarr[i].memUtil)
+                        entry = result.get(pid)
+                        if entry:
+                            entry["gpu_pct"] = max(entry["gpu_pct"], sm)
+                            entry["gpu_mem_pct"] = max(entry["gpu_mem_pct"], mbw)
+                        elif sm > 0 or mbw > 0:
+                            result[pid] = {
+                                "gpu_pct": sm,
+                                "gpu_mem_pct": mbw,
+                                "vram_mb": 0,
+                                "gpu_type": "G",
+                                "gpu_cmd": "",
+                            }
+                    _nvml_last_ts = max_ts
+                break
+        return result
+    except Exception:
+        return None
+
+
 def get_gpu_processes() -> dict[int, dict[str, Any]]:
     def _load() -> dict[int, dict[str, Any]]:
+        nv = _read_gpu_processes_nvml()
+        if nv is not None:
+            return nv
         result: dict[int, dict[str, Any]] = {}
         rc, out, _ = run_cmd(["nvidia-smi", "pmon", "-c", "1", "-s", "um"], timeout=5)
         if rc == 0 and out:
@@ -948,7 +1139,7 @@ def get_stats() -> dict[str, Any]:
         "auto_game_mode_app": _auto_gm_state["app"],
         "is_laptop": _is_laptop_win(),
         "cpu_pct": cpu_pct,
-        "cpu": get_cached("cpu_telemetry", 5.0, _read_cpu_telemetry_win_uncached),
+        "cpu": get_cached("cpu_telemetry", 15.0, _read_cpu_telemetry_win_uncached),
         "load_avg": [cpu_pct, 0.0, 0.0],
         "cpu_cores": os.cpu_count() or 1,
         "memory": read_meminfo(),
