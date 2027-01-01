@@ -1322,6 +1322,10 @@
       <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:10px">
         <input type="text" class="search-input full-width" id="vpnAuthUser" placeholder="OpenVPN Username (e.g. from Proton Account)" autocomplete="off" spellcheck="false" />
         <input type="password" class="search-input full-width" id="vpnAuthPass" placeholder="OpenVPN Password" autocomplete="new-password" />
+        <label class="hidden" id="vpnAuthSaveRow" style="align-items:center;gap:8px;font-size:12.5px;color:var(--muted);cursor:pointer;margin-top:2px">
+          <input type="checkbox" id="vpnAuthSave" />
+          <span>Remember login on this PC (encrypted with Windows DPAPI)</span>
+        </label>
       </div>
       <p class="hint no-margin" style="margin-bottom:14px">For Proton VPN Free, use your <strong>OpenVPN / IKEv2 username &amp; password</strong> from <code>account.proton.com → Account</code> (not your email/login password).</p>
       <div class="modal-actions">

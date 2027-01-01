@@ -3469,10 +3469,14 @@ function renderVpnProfiles(profiles) {
     .map((p) => {
       const badge = p.active
         ? `<span class="chip" style="color:#34d399;border-color:rgba(16,185,129,.4)">Connected</span>`
-        : `<span class="muted">Off</span>`;
+        : (p.has_saved_creds ? `<span class="chip emerald-chip">Login Saved</span>` : `<span class="muted">Off</span>`);
+      const needsPrompt = p.needs_auth && !p.has_saved_creds;
+      const forgetBtn = p.has_saved_creds
+        ? ` <button class="btn-ghost-sm" data-vpn-nm-forget="${escapeHtml(p.uuid)}" data-vpn-nm-name="${escapeHtml(p.name)}">Forget Login</button>`
+        : "";
       const action = p.active
         ? `<button class="btn-danger btn-xs" data-vpn-disconnect-cli="">Disconnect</button>`
-        : `<button class="btn-primary btn-xs" data-vpn-nm-connect="${escapeHtml(p.uuid)}" data-vpn-nm-name="${escapeHtml(p.name)}" data-vpn-nm-auth="${p.needs_auth ? "1" : "0"}">Connect</button> <button class="btn-ghost-sm" data-vpn-nm-delete="${escapeHtml(p.uuid)}" data-vpn-nm-name="${escapeHtml(p.name)}">Delete</button>`;
+        : `<button class="btn-primary btn-xs" data-vpn-nm-connect="${escapeHtml(p.uuid)}" data-vpn-nm-name="${escapeHtml(p.name)}" data-vpn-nm-auth="${needsPrompt ? "1" : "0"}">Connect</button>${forgetBtn} <button class="btn-ghost-sm" data-vpn-nm-delete="${escapeHtml(p.uuid)}" data-vpn-nm-name="${escapeHtml(p.name)}">Delete</button>`;
       return `<tr>
         <td><strong>${escapeHtml(p.name)}</strong></td>
         <td class="mono">${escapeHtml(p.type)}</td>
@@ -3638,12 +3642,27 @@ function openVpnAuthModal(uuid, name) {
   const nameEl = document.getElementById("vpnAuthProfileName");
   const userEl = document.getElementById("vpnAuthUser");
   const passEl = document.getElementById("vpnAuthPass");
+  const saveRow = document.getElementById("vpnAuthSaveRow");
+  const saveChk = document.getElementById("vpnAuthSave");
+  const submitBtn = document.getElementById("vpnAuthSubmit");
+  const isWin = window.__platformMeta?.platform === "windows";
   if (nameEl) nameEl.textContent = name || "VPN";
   if (userEl) userEl.value = "";
   if (passEl) passEl.value = "";
+  if (saveRow) {
+    saveRow.classList.toggle("hidden", !isWin);
+    saveRow.style.display = isWin ? "flex" : "none";
+  }
+  if (saveChk) saveChk.checked = isWin;
+  if (submitBtn) submitBtn.textContent = isWin ? "Connect & Save" : "Connect (Don't Save)";
   document.getElementById("vpnAuthModal")?.classList.remove("hidden");
   userEl?.focus();
 }
+
+document.getElementById("vpnAuthSave")?.addEventListener("change", (e) => {
+  const submitBtn = document.getElementById("vpnAuthSubmit");
+  if (submitBtn) submitBtn.textContent = e.target.checked ? "Connect & Save" : "Connect (Don't Save)";
+});
 
 function closeVpnAuthModal() {
   _vpnPendingAuthUuid = "";
@@ -3663,6 +3682,7 @@ document.getElementById("vpnAuthSubmit")?.addEventListener("click", async () => 
   const uuid = _vpnPendingAuthUuid;
   const username = document.getElementById("vpnAuthUser")?.value.trim() || "";
   const password = document.getElementById("vpnAuthPass")?.value || "";
+  const save_creds = Boolean(window.__platformMeta?.platform === "windows" && document.getElementById("vpnAuthSave")?.checked);
   if (!uuid) return;
   if (!username || !password) {
     toast("Enter both OpenVPN username and password.", "err");
@@ -3672,7 +3692,7 @@ document.getElementById("vpnAuthSubmit")?.addEventListener("click", async () => 
   try {
     const res = await api("/api/vpn/connect", {
       method: "POST",
-      body: JSON.stringify({ mode: "nm", uuid, username, password }),
+      body: JSON.stringify({ mode: "nm", uuid, username, password, save_creds }),
     });
     pollJob(res.job_id, () => { loadVpnStatus(); loadDnsStatus(); });
   } catch (err) {
@@ -3703,6 +3723,17 @@ document.getElementById("vpnCard")?.addEventListener("click", async (e) => {
       const res = await api("/api/vpn/connect", { method: "POST", body: JSON.stringify({ mode: "nm", uuid: nmBtn.dataset.vpnNmConnect }) });
       pollJob(res.job_id, () => { loadVpnStatus(); loadDnsStatus(); });
     } catch (err) { toast(err.message, "err"); }
+    return;
+  }
+  const forgetBtn = e.target.closest("[data-vpn-nm-forget]");
+  if (forgetBtn) {
+    try {
+      const res = await api("/api/vpn/creds/delete", { method: "POST", body: JSON.stringify({ uuid: forgetBtn.dataset.vpnNmForget }) });
+      toast(res.message || "Saved login removed.", "ok");
+      loadVpnStatus();
+    } catch (err) {
+      toast(err.message, "err");
+    }
     return;
   }
   const delBtn = e.target.closest("[data-vpn-nm-delete]");

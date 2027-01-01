@@ -3567,6 +3567,7 @@ def execute_dns_switch_job(job_id: str, preset: str) -> None:
 # VPN Manager (VPNGate free servers + WireGuard/OpenVPN import + VPN CLIs)
 # ---------------------------------------------------------------------------
 VPN_DIR = Path(os.environ.get("APPDATA", str(HOME))) / "bonjohr-optimizer" / "vpn"
+_VPN_CREDS_PATH = VPN_DIR / "creds.json"
 _vpn_lock = threading.Lock()
 _vpngate_cache: dict[str, Any] = {"ts": 0.0, "servers": [], "configs": {}}
 _vpn_active_proc: subprocess.Popen[str] | None = None
@@ -3655,6 +3656,93 @@ def _invalidate_vpn_cache() -> None:
         _static_cache.pop("vpn_ip", None)
 
 
+class _DATA_BLOB(ctypes.Structure):
+    _fields_ = [("cbData", ctypes.wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+
+def _dpapi_protect(plaintext: str) -> str:
+    raw = plaintext.encode("utf-8")
+    in_buf = ctypes.create_string_buffer(raw, len(raw))
+    in_blob = _DATA_BLOB(len(raw), ctypes.cast(in_buf, ctypes.POINTER(ctypes.c_char)))
+    out_blob = _DATA_BLOB()
+    crypt32 = ctypes.windll.crypt32
+    kernel32 = ctypes.windll.kernel32
+    if not crypt32.CryptProtectData(ctypes.byref(in_blob), "BonjohrVPN", None, None, None, 0, ctypes.byref(out_blob)):
+        raise OSError("CryptProtectData failed")
+    try:
+        enc = ctypes.string_at(out_blob.pbData, out_blob.cbData)
+        return base64.b64encode(enc).decode("ascii")
+    finally:
+        kernel32.LocalFree(out_blob.pbData)
+
+
+def _dpapi_unprotect(b64_data: str) -> str:
+    enc = base64.b64decode(b64_data.encode("ascii"))
+    in_buf = ctypes.create_string_buffer(enc, len(enc))
+    in_blob = _DATA_BLOB(len(enc), ctypes.cast(in_buf, ctypes.POINTER(ctypes.c_char)))
+    out_blob = _DATA_BLOB()
+    crypt32 = ctypes.windll.crypt32
+    kernel32 = ctypes.windll.kernel32
+    if not crypt32.CryptUnprotectData(ctypes.byref(in_blob), None, None, None, None, 0, ctypes.byref(out_blob)):
+        return ""
+    try:
+        return ctypes.string_at(out_blob.pbData, out_blob.cbData).decode("utf-8", errors="ignore")
+    finally:
+        kernel32.LocalFree(out_blob.pbData)
+
+
+def _load_vpn_creds_map() -> dict[str, dict[str, str]]:
+    try:
+        if _VPN_CREDS_PATH.is_file():
+            raw = json.loads(_VPN_CREDS_PATH.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                return raw
+    except Exception:
+        pass
+    return {}
+
+
+def _has_saved_vpn_creds(filename: str) -> bool:
+    entry = _load_vpn_creds_map().get(filename)
+    return isinstance(entry, dict) and bool(entry.get("u")) and bool(entry.get("p"))
+
+
+def _save_vpn_creds(filename: str, username: str, password: str) -> None:
+    if os.name != "nt" or not username or not password:
+        return
+    try:
+        VPN_DIR.mkdir(parents=True, exist_ok=True)
+        data = _load_vpn_creds_map()
+        data[filename] = {"u": _dpapi_protect(username), "p": _dpapi_protect(password)}
+        _VPN_CREDS_PATH.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _load_vpn_creds(filename: str) -> tuple[str, str]:
+    if os.name != "nt":
+        return "", ""
+    entry = _load_vpn_creds_map().get(filename)
+    if not isinstance(entry, dict):
+        return "", ""
+    try:
+        u = _dpapi_unprotect(str(entry.get("u") or ""))
+        p = _dpapi_unprotect(str(entry.get("p") or ""))
+        return (u, p) if (u and p) else ("", "")
+    except Exception:
+        return "", ""
+
+
+def _delete_vpn_creds(filename: str) -> None:
+    try:
+        data = _load_vpn_creds_map()
+        if filename in data:
+            data.pop(filename, None)
+            _VPN_CREDS_PATH.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
 def _list_saved_win_vpn_profiles() -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     if VPN_DIR.is_dir():
@@ -3673,6 +3761,7 @@ def _list_saved_win_vpn_profiles() -> list[dict[str, Any]]:
                     "active": bool(_vpn_active_proc and _vpn_active_proc.poll() is None and _vpn_active_name == fp.stem),
                     "is_vpngate": fp.stem.startswith("Bonjohr-VPNGate-"),
                     "needs_auth": needs_auth,
+                    "has_saved_creds": _has_saved_vpn_creds(fp.name),
                 })
     return items
 
@@ -3812,7 +3901,7 @@ def _stop_win_ovpn_proc() -> None:
     _vpn_active_name = ""
 
 
-def _start_win_ovpn_job(job_id: str, ovpn_path: Path, label: str, username: str = "", password: str = "") -> None:
+def _start_win_ovpn_job(job_id: str, ovpn_path: Path, label: str, username: str = "", password: str = "", save_creds: bool = False) -> None:
     global _vpn_active_proc, _vpn_active_name
     exe = _find_openvpn_exe()
     if not exe:
@@ -3877,6 +3966,8 @@ def _start_win_ovpn_job(job_id: str, ovpn_path: Path, label: str, username: str 
             _vpn_active_name = ""
             finish_job(job_id, "error")
             return
+        if save_creds and username and password:
+            _save_vpn_creds(ovpn_path.name, username, password)
         _invalidate_vpn_cache()
         append_job_log(job_id, f"OpenVPN {'connected' if state['connected'] else 'started'} for {label}.")
         finish_job(job_id, "done")
@@ -3913,7 +4004,7 @@ def execute_vpngate_connect_job(job_id: str, server_id: str) -> None:
     _start_win_ovpn_job(job_id, ovpn_path, profile_name)
 
 
-def execute_vpn_connect_job(job_id: str, mode: str, profile_uuid: str = "", cli: str = "", country: str = "", username: str = "", password: str = "") -> None:
+def execute_vpn_connect_job(job_id: str, mode: str, profile_uuid: str = "", cli: str = "", country: str = "", username: str = "", password: str = "", save_creds: bool = False) -> None:
     if mode == "nm":
         fp = (VPN_DIR / Path(profile_uuid).name).resolve()
         if not fp.is_file() or VPN_DIR.resolve() not in fp.parents:
@@ -3921,7 +4012,9 @@ def execute_vpn_connect_job(job_id: str, mode: str, profile_uuid: str = "", cli:
             finish_job(job_id, "error")
             return
         if fp.suffix.lower() == ".ovpn":
-            _start_win_ovpn_job(job_id, fp, fp.stem, username=username, password=password)
+            if not username and not password:
+                username, password = _load_vpn_creds(fp.name)
+            _start_win_ovpn_job(job_id, fp, fp.stem, username=username, password=password, save_creds=save_creds)
         else:
             append_job_log(job_id, f"Saved WireGuard config at {fp}. Import it in the WireGuard app to connect.")
             finish_job(job_id, "done")
@@ -4031,6 +4124,7 @@ def delete_vpn_profile(profile_uuid: str) -> tuple[bool, int, dict[str, Any]]:
     if not fp.is_file() or VPN_DIR.resolve() not in fp.parents:
         return False, 404, {"error": "VPN profile not found."}
     fp.unlink(missing_ok=True)
+    _delete_vpn_creds(fp.name)
     return True, 200, {"ok": True, "message": f"Removed {fp.stem}."}
 
 
@@ -5530,10 +5624,14 @@ class BonjohrWinHandler(BaseHTTPRequestHandler):
             job_id = create_job("Connect VPN", f"connect {mode}")
             threading.Thread(
                 target=execute_vpn_connect_job,
-                args=(job_id, mode, str(body.get("uuid", "")), str(body.get("cli", "")), str(body.get("country", "")), str(body.get("username", "")), str(body.get("password", ""))),
+                args=(job_id, mode, str(body.get("uuid", "")), str(body.get("cli", "")), str(body.get("country", "")), str(body.get("username", "")), str(body.get("password", "")), bool(body.get("save_creds", False))),
                 daemon=True,
             ).start()
             self.send_json({"job_id": job_id})
+        elif path == "/api/vpn/creds/delete":
+            fname = Path(str(body.get("uuid", "")).strip()).name
+            _delete_vpn_creds(fname)
+            self.send_json({"ok": True, "message": "Saved VPN login removed."})
         elif path == "/api/vpn/disconnect":
             cli = str(body.get("cli", "")).strip()
             job_id = create_job("Disconnect VPN", f"disconnect {cli or 'active VPN'}")
