@@ -25,6 +25,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
@@ -4056,6 +4057,9 @@ def execute_install_openvpn_job(job_id: str) -> None:
         )
         with urllib.request.urlopen(req, timeout=5):
             pass
+    except urllib.error.HTTPError:
+        # Any HTTP status (e.g. 403/404 on directory index) proves the host IS reachable
+        pass
     except Exception as exc:
         append_job_log(
             job_id,
@@ -4073,7 +4077,7 @@ def execute_install_openvpn_job(job_id: str) -> None:
             "--silent", "--accept-package-agreements", "--accept-source-agreements",
             "--disable-interactivity",
         ],
-        timeout=90,
+        timeout=180,
     )
     if _find_openvpn_exe():
         _invalidate_vpn_cache()
