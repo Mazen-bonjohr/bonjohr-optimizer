@@ -4013,6 +4013,24 @@ def execute_install_openvpn_job(job_id: str) -> None:
         append_job_log(job_id, "ERROR: winget is not available on this Windows PC.")
         finish_job(job_id, "error", {"installed": False})
         return
+    append_job_log(job_id, "Checking reachability of swupdate.openvpn.org...")
+    try:
+        req = urllib.request.Request(
+            "https://swupdate.openvpn.org/community/releases/",
+            method="HEAD",
+            headers={"User-Agent": f"BonjohrOptimizer/{APP_VERSION}"},
+        )
+        with urllib.request.urlopen(req, timeout=5):
+            pass
+    except Exception as exc:
+        append_job_log(
+            job_id,
+            f"ERROR: Could not reach swupdate.openvpn.org ({exc}).\n"
+            "Your ISP may be blocking OpenVPN download servers. Download the official OpenVPN installer when reachable, "
+            "or install/use an official VPN app from the Installed Apps tab (e.g. Cloudflare WARP, NordVPN, Tailscale, Mullvad).",
+        )
+        finish_job(job_id, "error", {"installed": False, "unreachable": True})
+        return
     append_job_log(job_id, "Installing official OpenVPN (includes Wintun/TAP network driver)...")
     rc = run_cmd_streaming(
         job_id,
@@ -4021,7 +4039,7 @@ def execute_install_openvpn_job(job_id: str) -> None:
             "--silent", "--accept-package-agreements", "--accept-source-agreements",
             "--disable-interactivity",
         ],
-        timeout=300,
+        timeout=90,
     )
     if _find_openvpn_exe():
         _invalidate_vpn_cache()
