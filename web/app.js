@@ -765,7 +765,56 @@ function syncUpdatesCounters() {
     ignBtn.classList.toggle("hidden", totalSaved === 0);
     ignBtn.textContent = showIgnoredUpdates ? `Back to Updates (${activeCount})` : `Ignored (${ignoredCount || totalSaved})`;
   }
-  syncNavUpdateBadge(activeCount);
+  const allBtn = document.getElementById("btnUpdateAll");
+  if (allBtn && !_updateAllRunning) {
+    const appUpdCount = getVisibleUpdates().filter((u) => u.manager !== "system").length;
+    allBtn.disabled = appUpdCount === 0;
+    allBtn.textContent = appUpdCount > 0 ? `Update All (${appUpdCount})` : "Update All";
+  }
+  const appOnlyCount = getVisibleUpdates().filter((u) => u.manager !== "system").length;
+  syncNavUpdateBadge(activeCount, appOnlyCount);
+}
+
+let _updateAllRunning = false;
+async function runUpdateAll() {
+  const queue = getVisibleUpdates().filter((u) => u.manager !== "system");
+  if (!queue.length || _updateAllRunning) return;
+  const btn = document.getElementById("btnUpdateAll");
+  _updateAllRunning = true;
+  if (btn) btn.disabled = true;
+  let updated = 0;
+  let failed = 0;
+  try {
+    for (let i = 0; i < queue.length; i++) {
+      const u = queue[i];
+      if (btn) btn.textContent = `Updating ${i + 1}/${queue.length}…`;
+      try {
+        const res = await api("/api/updates/single", {
+          method: "POST",
+          body: JSON.stringify({ manager: u.manager, id: u.id, name: u.name }),
+        });
+        const job = await new Promise((resolve) => pollJob(res.job_id, resolve));
+        if (job && job.status === "done") {
+          updated++;
+          availableUpdates = availableUpdates.filter((x) => x.id !== u.id);
+          renderUpdatesTable();
+        } else {
+          failed++;
+        }
+      } catch {
+        failed++;
+      }
+    }
+    showBeforeAfter("Update All Complete", [
+      { label: "Updated", value: `${updated} app${updated === 1 ? "" : "s"}` },
+      { label: "Failed", value: String(failed) },
+    ]);
+    toast(failed ? `Updated ${updated}, ${failed} failed.` : `All ${updated} app(s) updated!`, failed ? "err" : "ok");
+  } finally {
+    _updateAllRunning = false;
+    syncUpdatesCounters();
+    renderUpdatesTable();
+  }
 }
 
 async function checkUpdates() {
@@ -795,15 +844,17 @@ async function checkUpdates() {
         source: u.source || "homebrew",
       })),
     ];
+    const isWinUpd = window.__platformMeta?.platform === "windows";
+    _hsOsHasUpdate = data.system_update_checked === false ? null : Boolean(data.system_has_update);
     if (data.system_has_update) {
       const verMatch = (data.system_check || "").match(/Version:\s*([^\n]+)/i);
       list.push({
         manager: "system",
-        name: "Bazzite OS",
-        id: "bazzite-os",
+        name: isWinUpd ? "Windows Update" : "Bazzite OS",
+        id: isWinUpd ? "windows-os" : "bazzite-os",
         current: "Installed",
-        version: verMatch ? verMatch[1].trim() : "New image",
-        source: "rpm-ostree",
+        version: isWinUpd ? "Pending update" : (verMatch ? verMatch[1].trim() : "New image"),
+        source: isWinUpd ? "windows-update" : "rpm-ostree",
       });
     }
     availableUpdates = list;
@@ -1045,8 +1096,8 @@ async function loadTweaks() {
   }
 }
 
-function syncNavUpdateBadge(count) {
-  _hsUpdateCount = count;
+function syncNavUpdateBadge(count, appOnlyCount = null) {
+  _hsUpdateCount = appOnlyCount !== null ? appOnlyCount : count;
   const b = document.getElementById("navUpdateBadge");
   if (b) {
     if (count > 0) {
@@ -1111,6 +1162,7 @@ document.getElementById("overviewSortTabs").addEventListener("click", (e) => {
 });
 
 let _lastBaText = "";
+let _baHideTimer = null;
 function showBeforeAfter(title, rows) {
   const card = document.getElementById("baCard");
   const titleEl = document.getElementById("baTitle");
@@ -1122,9 +1174,18 @@ function showBeforeAfter(title, rows) {
     .join("");
   _lastBaText = `Bonjohr Optimizer — ${title}\n` + rows.map((r) => `• ${r.label}: ${r.value}`).join("\n");
   card.classList.remove("hidden");
+  if (_baHideTimer) clearTimeout(_baHideTimer);
+  _baHideTimer = setTimeout(() => {
+    card.classList.add("hidden");
+    _baHideTimer = null;
+  }, 5000);
 }
 
 document.getElementById("baClose")?.addEventListener("click", () => {
+  if (_baHideTimer) {
+    clearTimeout(_baHideTimer);
+    _baHideTimer = null;
+  }
   document.getElementById("baCard")?.classList.add("hidden");
 });
 document.getElementById("baCopy")?.addEventListener("click", async () => {
@@ -1137,8 +1198,7 @@ document.getElementById("baCopy")?.addEventListener("click", async () => {
 });
 
 let _hsUpdateCount = 0;
-let _hsDnsPreset = "";
-let _hsDnsLabel = "";
+let _hsOsHasUpdate = null; // null = unchecked, true = update available, false = up to date
 let _hsJunkBytes = null;
 let _hsOsHealth = null; // { ok: boolean, label: string }
 let _hsAntivirus = null; // Windows Defender status payload
@@ -1212,14 +1272,14 @@ function renderHealthScore(s) {
   else if (!pp || pp === "unknown") { score -= 15; chips.push({ t: "Power Plan ?", c: "", nav: "tweaks" }); }
   else { score -= 15; chips.push({ t: "Balanced Plan", c: "", nav: "tweaks" }); }
 
-  // 2. DNS / Internet (-10)
-  if (_hsDnsPreset) {
-    if (_hsDnsPreset !== "auto") {
-      chips.push({ t: _hsDnsLabel ? `DNS: ${_hsDnsLabel} ✓` : "DNS Optimized ✓", c: "emerald-chip", nav: "network" });
-    } else {
-      score -= 10;
-      chips.push({ t: "Default DNS", c: "", nav: "network" });
-    }
+  const isWinHs = window.__platformMeta?.platform === "windows";
+
+  // 2. OS Update (-10)
+  if (_hsOsHasUpdate === true) {
+    score -= 10;
+    chips.push({ t: isWinHs ? "Windows Update Available" : "Bazzite Update Available", c: "", nav: "updates" });
+  } else if (_hsOsHasUpdate === false) {
+    chips.push({ t: isWinHs ? "Windows Up to Date ✓" : "Bazzite Up to Date ✓", c: "emerald-chip", nav: "updates" });
   }
 
   // 3. Temp / Junk Cache (-10 if >1 GB, -5 if >500 MB)
@@ -1237,7 +1297,6 @@ function renderHealthScore(s) {
   }
 
   // 4. Antivirus (Windows only; Disk, GPU Temp, and Bazzite Services checks hidden)
-  const isWinHs = window.__platformMeta?.platform === "windows";
   if (isWinHs) {
     if (_hsAntivirus && _hsAntivirus.available) {
       const activeThreats = Number(_hsAntivirus.active_threats || 0);
@@ -2214,6 +2273,7 @@ document.querySelectorAll("[data-boost]").forEach((btn) =>
 );
 
 document.getElementById("btnCheckUpdates").addEventListener("click", checkUpdates);
+document.getElementById("btnUpdateAll")?.addEventListener("click", runUpdateAll);
 document.getElementById("updSearch").addEventListener("input", renderUpdatesTable);
 document.getElementById("btnToggleIgnoredUpdates")?.addEventListener("click", () => {
   showIgnoredUpdates = !showIgnoredUpdates;
@@ -2613,8 +2673,47 @@ document.getElementById("btnResetSettings").addEventListener("click", () => {
   toast("Settings reset to defaults.", "ok");
 });
 
-// Startup Apps
+// Startup Apps & Boot Time
+async function loadBootTime() {
+  const sumEl = document.getElementById("bootSummary");
+  const totalEl = document.getElementById("bootTotalChip");
+  const bdEl = document.getElementById("bootBreakdown");
+  const slowEl = document.getElementById("bootSlowList");
+  if (!sumEl || !totalEl) return;
+  try {
+    const d = await api("/api/startup/boot-time");
+    totalEl.textContent = d.total_human && d.total_human !== "—" ? `Boot: ${d.total_human}` : "—";
+    sumEl.textContent = d.summary || "Boot time unavailable.";
+    if (bdEl) {
+      bdEl.innerHTML = (d.breakdown || [])
+        .map((b) => `<span class="chip">${escapeHtml(b.label)}: ${escapeHtml(b.human)}</span>`)
+        .join("");
+    }
+    if (slowEl) {
+      const rows = d.slow_services || [];
+      slowEl.innerHTML = rows.length
+        ? rows
+            .map(
+              (r) => `<div class="boot-slow-row">
+                <span class="mono">${escapeHtml(r.name)}</span>
+                <div style="display:flex;align-items:center;gap:8px">
+                  <span class="chip impact-chip ${escapeHtml(r.impact)}">${escapeHtml(r.impact)}</span>
+                  <strong class="mono">${escapeHtml(r.duration_human)}</strong>
+                </div>
+              </div>`
+            )
+            .join("")
+        : "";
+    }
+  } catch {
+    sumEl.textContent = "Could not load boot time metrics.";
+  }
+}
+
+document.getElementById("btnRefreshBootTime")?.addEventListener("click", loadBootTime);
+
 async function loadStartupApps() {
+  loadBootTime();
   const list = document.getElementById("startupList");
   if (!list) return;
   try {
@@ -2623,6 +2722,16 @@ async function loadStartupApps() {
     const autostartChk = document.getElementById("setAutostart");
     if (autostartChk) autostartChk.checked = Boolean(data.self_enabled);
     document.getElementById("startupCount").textContent = `${startupItems.length} ${startupItems.length === 1 ? "app" : "apps"}`;
+    const impChip = document.getElementById("startupImpactChip");
+    if (impChip) {
+      const hi = startupItems.filter((x) => x.enabled && String(x.impact || "").toLowerCase() === "high").length;
+      const med = startupItems.filter((x) => x.enabled && String(x.impact || "").toLowerCase() === "medium").length;
+      const parts = [];
+      if (hi) parts.push(`${hi} high`);
+      if (med) parts.push(`${med} med`);
+      impChip.textContent = parts.length ? parts.join(" · ") : "Low impact";
+      impChip.className = `chip ${hi ? "" : "emerald-chip"}`;
+    }
     if (!startupItems.length) {
       list.innerHTML = window.__platformMeta?.platform === "windows"
         ? `<div class="muted">No startup apps found in Registry Run key or Startup folder.</div>`
@@ -3130,6 +3239,28 @@ document.getElementById("setUpdateUrl")?.addEventListener("input", () => {
   }
 });
 
+function renderReleaseNotes(res) {
+  const box = document.getElementById("appReleaseNotesBox");
+  const txt = document.getElementById("appReleaseNotesText");
+  const lnk = document.getElementById("appReleaseNotesLink");
+  if (!box || !txt || !lnk) return;
+  const notes = String(res?.notes || "").trim();
+  const url = String(res?.download_url || "").trim();
+  if (res?.update_available && (notes || url)) {
+    txt.textContent = notes || "See full release notes on GitHub.";
+    if (url) {
+      lnk.href = url;
+      lnk.classList.remove("hidden");
+    } else {
+      lnk.classList.add("hidden");
+    }
+    box.classList.remove("hidden");
+  } else {
+    box.classList.add("hidden");
+    box.open = false;
+  }
+}
+
 async function checkProgramUpdates({ auto = false } = {}) {
   const seq = ++_programUpdateCheckSeq;
   const btn = document.getElementById("btnCheckProgramUpdate");
@@ -3154,6 +3285,7 @@ async function checkProgramUpdates({ auto = false } = {}) {
     if (!res.update_available) {
       _selfUpdateAvailable = false;
       syncNavSettingsBadge(false);
+      renderReleaseNotes(res);
       syncSelfUpdateButton("You are already on the latest version.");
       setUpdateMsg(res.message || `Version ${res.current_label} installed.`);
       if (!auto) {
@@ -3164,6 +3296,7 @@ async function checkProgramUpdates({ auto = false } = {}) {
     }
 
     syncNavSettingsBadge(true, withV(res.latest_label));
+    renderReleaseNotes(res);
 
     // Auto-check on startup only notifies and enables "Update Now" — never downloads or installs automatically.
     if (auto || !isWin) {
@@ -3408,7 +3541,7 @@ async function loadGameModeApps() {
   if (!host) return;
   try {
     const data = await api("/api/processes");
-    const apps = (data.apps || []).filter((a) => a.can_stop && a.rss_mb >= 50);
+    const apps = (data.apps || []).filter((a) => a.can_stop && !a.is_game && a.rss_mb >= 50);
     if (!apps.length) {
       host.innerHTML = `<span class="muted" style="font-size:12px">No heavy background apps running.</span>`;
       return;
@@ -3478,10 +3611,6 @@ async function loadDnsStatus() {
     document.querySelectorAll("[data-dns-preset]").forEach((b) =>
       b.classList.toggle("active", b.dataset.dnsPreset === d.preset)
     );
-    const dnsNames = { cloudflare: "Cloudflare", google: "Google", quad9: "Quad9", opendns: "OpenDNS", custom: "Custom" };
-    _hsDnsPreset = String(d.preset || "auto").toLowerCase();
-    _hsDnsLabel = dnsNames[_hsDnsPreset] || "";
-    if (lastStats) renderHealthScore(lastStats);
   } catch {
     const chip = document.getElementById("dnsConnChip");
     if (chip) chip.textContent = "DNS: Unavailable";
@@ -4069,19 +4198,33 @@ async function loadDownloadsScan() {
     document.getElementById("dlSummaryChip").textContent = `${grpCount} duplicate group${grpCount === 1 ? "" : "s"} (${d.duplicate_total_human})`;
     document.getElementById("dlDuplicates").innerHTML = grpCount
       ? d.duplicates
-          .map(
-            (g) => `<div class="dupe-group">
+          .map((g, gIdx) => {
+            const times = g.files.map((f) => Number(f.mtime || 0));
+            const minT = Math.min(...times);
+            const maxT = Math.max(...times);
+            return `<div class="dupe-group" data-dupe-group="${gIdx}">
               <div class="dupe-head"><strong>SHA-256 ${escapeHtml(g.hash)}</strong><span>${escapeHtml(g.size_human)} each · save ${escapeHtml(g.reclaimable_human)}</span></div>
               ${g.files
-                .map(
-                  (f, idx) => `<label class="dr-item">
-                    <input type="checkbox" data-dl-path="${escapeHtml(f.path)}" ${idx === 0 ? 'data-dl-orig="1"' : "checked"} />
-                    <div class="dr-item-body"><div class="dr-path">${escapeHtml(f.name)} ${idx === 0 ? `<span class="chip" style="margin-left:6px">Original</span>` : ""}</div></div>
-                  </label>`
-                )
+                .map((f, idx) => {
+                  const dt = f.mtime ? new Date(f.mtime * 1000).toLocaleDateString() : "";
+                  const isOldest = Number(f.mtime || 0) === minT;
+                  const isNewest = Number(f.mtime || 0) === maxT && minT !== maxT;
+                  const tag = isOldest ? "Oldest" : isNewest ? "Newest" : idx === 0 ? "Original" : "";
+                  const thumb = f.is_image
+                    ? `<img class="dupe-thumb" loading="lazy" alt="" src="/api/storage/file-preview?path=${encodeURIComponent(f.path)}&token=${encodeURIComponent(TOKEN)}" />`
+                    : "";
+                  return `<label class="dr-item">
+                    <input type="checkbox" data-dl-path="${escapeHtml(f.path)}" data-dl-mtime="${Number(f.mtime || 0)}" ${idx === 0 ? 'data-dl-orig="1"' : "checked"} />
+                    ${thumb}
+                    <div class="dr-item-body">
+                      <div class="dr-path">${escapeHtml(f.name)} ${tag ? `<span class="chip" style="margin-left:6px">${tag}</span>` : ""}</div>
+                      ${dt ? `<div class="muted" style="font-size:11px">${escapeHtml(dt)}</div>` : ""}
+                    </div>
+                  </label>`;
+                })
                 .join("")}
-            </div>`
-          )
+            </div>`;
+          })
           .join("")
       : `<div class="muted">No exact duplicate files found.</div>`;
   } catch (err) {
@@ -4089,6 +4232,27 @@ async function loadDownloadsScan() {
     toast(err.message, "err");
   }
 }
+
+function applyDupeKeepStrategy(keepMode) {
+  const groups = document.querySelectorAll("#dlDuplicates .dupe-group");
+  if (!groups.length) return;
+  groups.forEach((grp) => {
+    const boxes = [...grp.querySelectorAll("input[data-dl-path]")];
+    if (boxes.length < 2) return;
+    let keepBox = boxes[0];
+    for (const b of boxes.slice(1)) {
+      const m = Number(b.dataset.dlMtime || 0);
+      const km = Number(keepBox.dataset.dlMtime || 0);
+      if (keepMode === "newest" ? m > km : m < km) keepBox = b;
+    }
+    boxes.forEach((b) => { b.checked = b !== keepBox; });
+  });
+  syncSelectAllBtn("btnSelectAllDownloads", '#dlDuplicates input[data-dl-path]:not([data-dl-orig="1"])');
+  toast(`Selected duplicates to remove (keeping ${keepMode} copy in each group).`, "ok");
+}
+
+document.getElementById("btnKeepNewest")?.addEventListener("click", () => applyDupeKeepStrategy("newest"));
+document.getElementById("btnKeepOldest")?.addEventListener("click", () => applyDupeKeepStrategy("oldest"));
 
 function syncSelectAllBtn(btnId, selector) {
   const btn = document.getElementById(btnId);
@@ -4449,18 +4613,93 @@ loadDnsStatus();
 refreshStats();
 restartStatsTimer();
 setTimeout(showWelcomeMessage, 450);
+// Live Network Speed & Active Apps monitor
+const _netRxHist = [];
+const _netTxHist = [];
+let _netPollBusy = false;
+
+function _renderNetSpark(rxBps, txBps) {
+  _netRxHist.push(rxBps);
+  _netTxHist.push(txBps);
+  const maxPts = 40;
+  if (_netRxHist.length > maxPts) _netRxHist.shift();
+  if (_netTxHist.length > maxPts) _netTxHist.shift();
+  const rxEl = document.getElementById("netSparkRx");
+  const txEl = document.getElementById("netSparkTx");
+  if (!rxEl || !txEl) return;
+  const peak = Math.max(1024, ..._netRxHist, ..._netTxHist);
+  const toPts = (arr) =>
+    arr
+      .map((v, i) => {
+        const x = arr.length === 1 ? 600 : (i / (maxPts - 1)) * 600;
+        const y = 86 - (v / peak) * 78;
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      })
+      .join(" ");
+  rxEl.setAttribute("points", toPts(_netRxHist));
+  txEl.setAttribute("points", toPts(_netTxHist));
+}
+
+async function pollLiveNetwork() {
+  if (document.hidden || _netPollBusy) return;
+  _netPollBusy = true;
+  try {
+    const d = await api("/api/network/live");
+    const badge = document.getElementById("badgeNetSpeed");
+    if (badge) badge.textContent = `↓ ${d.rx_human} · ↑ ${d.tx_human}`;
+    const rxVal = document.getElementById("netRxVal");
+    const txVal = document.getElementById("netTxVal");
+    if (rxVal) rxVal.textContent = `↓ ${d.rx_human}`;
+    if (txVal) txVal.textContent = `↑ ${d.tx_human}`;
+    _renderNetSpark(Number(d.rx_bps || 0), Number(d.tx_bps || 0));
+    if (currentView === "network") {
+      const body = document.getElementById("netAppsBody");
+      if (body) {
+        const apps = d.apps || [];
+        body.innerHTML = apps.length
+          ? apps
+              .map(
+                (a) => `<tr>
+                  <td><strong>${escapeHtml(a.name)}</strong></td>
+                  <td class="mono">${a.pid || "—"}</td>
+                  <td class="mono">${a.connections}</td>
+                  <td class="mono muted">${escapeHtml(a.remote_sample || "—")}</td>
+                </tr>`
+              )
+              .join("")
+          : `<tr><td colspan="4" class="muted">No active external connections.</td></tr>`;
+      }
+    }
+  } catch {
+  } finally {
+    _netPollBusy = false;
+  }
+}
+
+document.getElementById("badgeNetSpeed")?.addEventListener("click", () => switchView("network"));
+setTimeout(pollLiveNetwork, 900);
+setInterval(() => {
+  if (currentView === "network") pollLiveNetwork();
+}, 2000);
+setInterval(() => {
+  if (currentView !== "network") pollLiveNetwork();
+}, 4000);
+
 // Quietly populate Health Score (junk + OS health), App Update badge & Program Update check after launch
 setTimeout(refreshHsBackground, 1200);
 setTimeout(() => checkProgramUpdates({ auto: true }), 1800);
 setTimeout(() => {
   api("/api/updates/check")
     .then((d) => {
-      const items = [
+      const isWinUpd = window.__platformMeta?.platform === "windows";
+      _hsOsHasUpdate = d.system_update_checked === false ? null : Boolean(d.system_has_update);
+      const appItems = [
         ...(d.flatpak || []).map((u) => u.id),
         ...(d.brew || []).map((u) => u.id || u.name),
-        ...(d.system_has_update ? ["bazzite-os"] : []),
-      ];
-      syncNavUpdateBadge(items.filter((id) => !ignoredUpdateIds.has(id)).length);
+      ].filter((id) => !ignoredUpdateIds.has(id));
+      const osId = isWinUpd ? "windows-os" : "bazzite-os";
+      const totalItems = [...appItems, ...(d.system_has_update && !ignoredUpdateIds.has(osId) ? [osId] : [])];
+      syncNavUpdateBadge(totalItems.length, appItems.length);
     })
     .catch(() => {});
 }, 2500);

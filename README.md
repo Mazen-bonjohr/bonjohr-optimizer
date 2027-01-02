@@ -1,4 +1,4 @@
-# Bonjohr Optimizer (Bazzite & Windows Edition · v1.9.5)
+# Bonjohr Optimizer (Bazzite & Windows Edition · v1.9.6)
 
 A lightweight, **zero-dependency** (Python 3 stdlib + shared HTML/CSS/JS UI) desktop optimizer built for **both Bazzite (Linux) and Windows**, kept in sync from a single GitHub repository and automatically packaged into two clean OS-specific editions on every release.
 
@@ -11,8 +11,8 @@ A lightweight, **zero-dependency** (Python 3 stdlib + shared HTML/CSS/JS UI) des
 #### Option 1: Standalone Release Package *(Bazzite-only files — Recommended)*
 ```bash
 mkdir -p ~/Projects && cd ~/Projects
-curl -fLO https://github.com/Mazen-bonjohr/bonjohr-optimizer/releases/download/v1.9.5/Bonjohr-Optimizer-Bazzite-v1.9.5.tar.gz
-tar -xzf Bonjohr-Optimizer-Bazzite-v1.9.5.tar.gz
+curl -fLO https://github.com/Mazen-bonjohr/bonjohr-optimizer/releases/download/v1.9.6/Bonjohr-Optimizer-Bazzite-v1.9.6.tar.gz
+tar -xzf Bonjohr-Optimizer-Bazzite-v1.9.6.tar.gz
 cd Bonjohr-Optimizer-Bazzite
 ./install.sh
 ```
@@ -35,7 +35,7 @@ cd ~/Projects/bonjohr-optimizer && git pull --ff-only
 ### Windows
 
 #### Option 1: Standalone Download *(No Python or Git needed — Recommended)*
-1. Download **`Bonjohr-Optimizer-Windows-v1.9.5.zip`** from [GitHub Releases](https://github.com/Mazen-bonjohr/bonjohr-optimizer/releases/latest) *(bundles portable Python 3.12 inside `runtime\`, `smartctl` 7.5 inside `tools\smartctl\`, and WireGuard + OpenVPN MSIs inside `tools\vpn\`; always launches as Administrator automatically)*.
+1. Download **`Bonjohr-Optimizer-Windows-v1.9.6.zip`** from [GitHub Releases](https://github.com/Mazen-bonjohr/bonjohr-optimizer/releases/latest) *(bundles portable Python 3.12 inside `runtime\`, `smartctl` 7.5 inside `tools\smartctl\`, and WireGuard + OpenVPN MSIs inside `tools\vpn\`; always launches as Administrator automatically)*.
 2. Extract the ZIP anywhere.
 3. Double-click **`Start Bonjohr Optimizer.bat`** — launches the frameless native WebView2 window with System Tray support, zero installation required!
    - Right-click **`Start Bonjohr Optimizer.bat`** → **Run as administrator** when you want full cleaning of `C:\Windows\Temp`, `C:\Windows\Prefetch`, `Program Files`, or `HKLM` registry leftovers.
@@ -51,9 +51,9 @@ cd ~/Projects/bonjohr-optimizer && git pull --ff-only
 
 ### Direct ZIP / Releases
 
-- **Latest release (`v1.9.5`):** [github.com/Mazen-bonjohr/bonjohr-optimizer/releases/latest](https://github.com/Mazen-bonjohr/bonjohr-optimizer/releases/latest)
-  - Bazzite: `Bonjohr-Optimizer-Bazzite-v1.9.5.tar.gz` + `SHA256SUMS-bazzite.txt`
-  - Windows: `Bonjohr-Optimizer-Windows-v1.9.5.zip` (standalone with embedded Python 3.12, `smartctl`, WireGuard & OpenVPN)
+- **Latest release (`v1.9.6`):** [github.com/Mazen-bonjohr/bonjohr-optimizer/releases/latest](https://github.com/Mazen-bonjohr/bonjohr-optimizer/releases/latest)
+  - Bazzite: `Bonjohr-Optimizer-Bazzite-v1.9.6.tar.gz` + `SHA256SUMS-bazzite.txt`
+  - Windows: `Bonjohr-Optimizer-Windows-v1.9.6.zip` (standalone with embedded Python 3.12, `smartctl`, WireGuard & OpenVPN)
 - **Source (`main`):** [github.com/Mazen-bonjohr/bonjohr-optimizer](https://github.com/Mazen-bonjohr/bonjohr-optimizer) → **Code** → **Download ZIP**
 
 ## Features

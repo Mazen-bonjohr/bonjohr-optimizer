@@ -147,8 +147,13 @@ if command -v flatpak >/dev/null 2>&1 && flatpak info com.google.Chrome >/dev/nu
     --window-position="${POS_X},${POS_Y}" \
     --disable-extensions \
     --disable-background-networking \
+    --disable-component-update \
+    --disable-domain-reliability \
+    --disable-features=Translate,OptimizationHints,MediaRouter,BackForwardCache \
     --disable-sync \
     --disable-default-apps \
+    --metrics-recording-only \
+    --no-pings \
     --process-per-site \
     --js-flags=--max-old-space-size=128 \
     --no-first-run \

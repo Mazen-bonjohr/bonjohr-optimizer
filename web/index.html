@@ -106,6 +106,7 @@
         </div>
         <div class="topbar-badges">
           <span class="badge hidden" id="badgeGameMode" style="border-color:rgba(16,185,129,.45);color:#6ee7b7">Game Mode</span>
+          <button class="badge net-speed-badge" id="badgeNetSpeed" title="Open Live Network monitor">↓ 0 B/s · ↑ 0 B/s</button>
           <span class="badge" id="badgeUptime">Uptime: —</span>
           <span class="badge" id="badgeSb">Secure Boot: —</span>
           <span class="badge live-dot"><i></i>Live</span>
@@ -373,6 +374,38 @@
 
       <!-- NETWORK & VPN -->
       <section class="view" id="view-network">
+        <div class="card" id="netLiveCard">
+          <div class="card-head">
+            <div>
+              <h2>Live Network Speed &amp; Active Apps</h2>
+              <p class="hint no-margin">Real-time upload/download throughput and apps with active internet connections.</p>
+            </div>
+            <div class="btn-row">
+              <span class="chip emerald-chip" id="netRxVal">↓ 0 B/s</span>
+              <span class="chip" id="netTxVal">↑ 0 B/s</span>
+            </div>
+          </div>
+          <svg class="net-spark" viewBox="0 0 600 90" preserveAspectRatio="none" aria-label="Network speed graph">
+            <polyline id="netSparkRx" fill="none" stroke="var(--accent-2, #10b981)" stroke-width="2" points="0,86 600,86" />
+            <polyline id="netSparkTx" fill="none" stroke="var(--accent, #22d3ee)" stroke-width="2" stroke-dasharray="4 3" points="0,86 600,86" />
+          </svg>
+          <div class="table-wrap" style="margin-top:10px;max-height:220px;overflow-y:auto">
+            <table class="apps-table">
+              <thead>
+                <tr>
+                  <th style="width:36%">App</th>
+                  <th style="width:14%">PID</th>
+                  <th style="width:18%">Connections</th>
+                  <th style="width:32%">Sample Endpoint</th>
+                </tr>
+              </thead>
+              <tbody id="netAppsBody">
+                <tr><td colspan="4" class="muted">Measuring live connections…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
         <div class="card">
           <div class="card-head">
             <div>
@@ -678,6 +711,8 @@
                 <span class="chip" id="dlSummaryChip" style="margin-top:6px;display:inline-flex">Not scanned yet</span>
               </div>
               <div class="btn-row">
+                <button class="btn-secondary" id="btnKeepNewest">Keep Newest</button>
+                <button class="btn-secondary" id="btnKeepOldest">Keep Oldest</button>
                 <button class="btn-secondary" id="btnSelectAllDownloads">Select All</button>
                 <button class="btn-secondary" id="btnScanDownloads">Scan Duplicates</button>
                 <button class="btn-danger" id="btnDeleteDlSelected" style="padding:8px 13px">Move Selected to Trash</button>
@@ -766,6 +801,7 @@
                 <button class="btn-ghost-sm hidden" id="btnToggleIgnoredUpdates">Ignored (0)</button>
                 <input type="search" class="search-input" id="updSearch" placeholder="Search updates…" />
                 <button class="btn-secondary" id="btnCheckUpdates">Check Updates</button>
+                <button class="btn-primary" id="btnUpdateAll" disabled>Update All</button>
               </div>
             </div>
             <div class="table-wrap">
@@ -821,6 +857,21 @@
         </div>
 
         <div class="st-panel" id="appSec-startup">
+          <div class="card" id="bootTimeCard" style="margin-bottom:14px">
+            <div class="card-head">
+              <div>
+                <h2>Boot Time &amp; Slow Services</h2>
+                <p class="hint no-margin" id="bootSummary">Measuring last system startup duration…</p>
+              </div>
+              <div class="btn-row">
+                <span class="chip emerald-chip" id="bootTotalChip">—</span>
+                <button class="btn-secondary" id="btnRefreshBootTime">Refresh</button>
+              </div>
+            </div>
+            <div class="chip-row" id="bootBreakdown" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px"></div>
+            <div class="boot-slow-list" id="bootSlowList"></div>
+          </div>
+
           <div class="card" id="startupAppsCard">
             <div class="card-head">
               <div>
@@ -828,6 +879,7 @@
                 <p class="hint no-margin">Manage apps that launch automatically when you log in (<code>~/.config/autostart</code>).</p>
               </div>
               <div class="btn-row">
+                <span class="chip" id="startupImpactChip"></span>
                 <span class="chip" id="startupCount">0 apps</span>
                 <button class="btn-secondary" id="btnRefreshStartup">Refresh</button>
                 <button class="btn-primary" id="btnOpenAddStartup">+ Add App</button>
@@ -1194,6 +1246,11 @@
                 </div>
               </div>
               <div class="muted update-msg" id="appUpdateMsg">Click "Check Updates" to verify your version.</div>
+              <details class="release-notes-box hidden" id="appReleaseNotesBox">
+                <summary>View Release Notes</summary>
+                <pre id="appReleaseNotesText"></pre>
+                <a id="appReleaseNotesLink" class="chip emerald-chip hidden" target="_blank" rel="noopener noreferrer">Open on GitHub ↗</a>
+              </details>
               <ul class="changelog-list" id="appChangelogList"></ul>
             </div>
             <label class="setting-row hidden">

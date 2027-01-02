@@ -59,10 +59,13 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = (BASE_DIR / "web").resolve()
 AUTH_TOKEN = secrets.token_urlsafe(24)
 
-APP_VERSION = "1.9.5"
-APP_VERSION_LABEL = "1.9.5"
+APP_VERSION = "1.9.6"
+APP_VERSION_LABEL = "1.9.6"
 DEFAULT_GITHUB_REPO = "Mazen-bonjohr/bonjohr-optimizer"
 APP_CHANGELOG = [
+    "Added Duplicate File Finder image previews + Keep Newest / Keep Oldest bulk actions, Boot Time & Slow Services tracker, Live Network Speed badge/graph + Active Apps table, one-click Update All, Release Notes viewer, and slimmer Bazzite Chrome flags",
+    "Replaced DNS with OS Update (Bazzite rpm-ostree / Windows Update) in System Health Score, hid running games from Game Mode Boost optional apps, and added 5s auto-close on the summary card",
+    "Upgraded Linux Task Manager to detect any user app dynamically using real PSS memory, made global Camera/Mic disable persistent across reboots on Bazzite, and fixed Homebrew cache scan/cleanup",
     "Show trimmed amount and RAM before/after summary after Trim Page Cache / RAM Trim, remove RAM Usage from Temp Cleanup Complete, and auto-check for program updates on startup (notify only without auto-updating)",
     "Bundled official WireGuard & OpenVPN MSI installers in Windows release ZIP (tools\\vpn\\) for instant offline one-click setup",
     "Added integrated Windows WireGuard (.conf) tunnel connect/disconnect, DPAPI-encrypted Remember Login for OpenVPN, and native Windows OpenFileDialog VPN import",
@@ -1278,8 +1281,38 @@ _WIN_NON_APP_SKIP = {
 }
 
 
+def _is_game_process_win(pid: int, raw_name: str, user_skip: set[str], user_extra: set[str]) -> bool:
+    """Return True if a Windows process looks like a running game (reuses Auto Game Mode rules)."""
+    nlow = (raw_name or "").lower()
+    if not nlow.endswith(".exe"):
+        nlow_exe = f"{nlow}.exe"
+    else:
+        nlow_exe = nlow
+    if "bonjohr" in nlow_exe or "digitalzen" in nlow_exe:
+        return False
+    if any(x in nlow_exe for x in user_skip):
+        return False
+    if user_extra and any(x in nlow_exe for x in user_extra):
+        return True
+    if nlow_exe in _AUTO_GM_SKIP_WIN_EXE:
+        return False
+    if any(k in nlow_exe for k in ("setup", "unins", "crash", "updater", "wallpaper")):
+        return False
+    exe_path = _win_process_exe_path(pid)
+    if not exe_path:
+        return False
+    plow = exe_path.lower()
+    if "wallpaper_engine" in plow:
+        return False
+    return any(gd in plow for gd in _AUTO_GM_GAME_DIRS)
+
+
 def _group_win_processes_into_apps(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     groups: dict[str, dict[str, Any]] = {}
+    s = _app_settings.get()
+    user_skip = {str(x).strip().lower() for x in (s.get("auto_game_skip_apps") or []) if str(x).strip()}
+    user_extra = {str(x).strip().lower() for x in (s.get("auto_game_extra_apps") or []) if str(x).strip()}
+    active_game_low = str(_auto_gm_state.get("app") or "").strip().lower()
     for r in rows:
         raw = str(r["name"] or "").strip()
         low = raw.lower().removesuffix(".exe")
@@ -1292,6 +1325,9 @@ def _group_win_processes_into_apps(rows: list[dict[str, Any]]) -> list[dict[str,
             else:
                 continue
         can_stop = not _is_protected_process(r["pid"], raw)
+        is_game = _is_game_process_win(r["pid"], raw, user_skip, user_extra) or (
+            bool(active_game_low) and low == active_game_low
+        )
         g = groups.get(app_name)
         if not g:
             groups[app_name] = {
@@ -1307,6 +1343,7 @@ def _group_win_processes_into_apps(rows: list[dict[str, Any]]) -> list[dict[str,
                 "vram_mb": int(r["vram_mb"]),
                 "gpu_type": r["gpu_type"],
                 "can_stop": can_stop,
+                "is_game": is_game,
             }
         else:
             g["pids"].append(r["pid"])
@@ -1321,6 +1358,8 @@ def _group_win_processes_into_apps(rows: list[dict[str, Any]]) -> list[dict[str,
                 g["gpu_type"] = r["gpu_type"]
             if not can_stop:
                 g["can_stop"] = False
+            if is_game:
+                g["is_game"] = True
     apps = list(groups.values())
     apps.sort(key=lambda a: (a["cpu_pct"], a["gpu_pct"], a["rss_mb"]), reverse=True)
     return apps
@@ -2653,13 +2692,38 @@ def check_updates() -> dict[str, Any]:
     else:
         brew_err = "Chocolatey is not installed (optional)."
 
+    os_has_update = False
+    os_checked = False
+    os_check = "Click Update to open Windows Update settings."
+    if os.name == "nt" and shutil.which("powershell"):
+        ps_wu = (
+            "$s = New-Object -ComObject Microsoft.Update.Session; "
+            "$q = $s.CreateUpdateSearcher(); "
+            "$q.Online = $false; "
+            "$r = $q.Search(\"IsInstalled=0 and Type='Software' and IsHidden=0\"); "
+            "Write-Output $r.Updates.Count"
+        )
+        rc3, out3, _ = run_cmd(["powershell", "-NoProfile", "-Command", ps_wu], timeout=15)
+        if rc3 == 0 and out3:
+            last_line = out3.strip().splitlines()[-1].strip()
+            if last_line.isdigit():
+                cnt = int(last_line)
+                os_has_update = cnt > 0
+                os_checked = True
+                os_check = (
+                    f"{cnt} Windows Update{'s' if cnt != 1 else ''} available. Click Update to open Windows Update."
+                    if cnt > 0
+                    else "Windows is up to date."
+                )
+
     return {
         "flatpak": fp_updates,
         "flatpak_error": fp_err,
         "brew": brew_updates,
         "brew_error": brew_err,
-        "system_check": "Click Update to open Windows Update settings.",
-        "system_has_update": False,
+        "system_check": os_check,
+        "system_has_update": os_has_update,
+        "system_update_checked": os_checked,
     }
 
 
@@ -4830,6 +4894,146 @@ def _file_sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+_IMAGE_PREVIEW_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif"}
+_net_speed_lock = threading.Lock()
+_prev_net_sample: tuple[float, int, int] | None = None
+_last_net_speed: dict[str, Any] = {"rx_bps": 0.0, "tx_bps": 0.0, "rx_human": "0 B/s", "tx_human": "0 B/s"}
+
+
+def _read_net_totals_win() -> tuple[int, int]:
+    if os.name != "nt":
+        return 0, 0
+    rc, out, _ = run_cmd(["netstat", "-e"], timeout=4)
+    if rc != 0 or not out:
+        return 0, 0
+    for line in out.splitlines():
+        if line.strip().lower().startswith("bytes"):
+            parts = line.split()
+            if len(parts) >= 3 and parts[1].isdigit() and parts[2].isdigit():
+                return int(parts[1]), int(parts[2])
+    return 0, 0
+
+
+def _read_active_net_apps_win() -> list[dict[str, Any]]:
+    if os.name != "nt" or not shutil.which("powershell"):
+        return []
+    ps = (
+        "Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue | "
+        "Where-Object { $_.RemoteAddress -notmatch '^(127\\.|::1$)' } | "
+        "Select-Object OwningProcess,RemoteAddress,RemotePort | ConvertTo-Json -Compress"
+    )
+    rc, out, _ = run_cmd(["powershell", "-NoProfile", "-Command", ps], timeout=5)
+    if rc != 0 or not out.strip():
+        return []
+    try:
+        raw = json.loads(out)
+        conns = raw if isinstance(raw, list) else [raw]
+    except json.JSONDecodeError:
+        return []
+    pid_names = dict(_enum_win_pids())
+    merged: dict[str, dict[str, Any]] = {}
+    for c in conns:
+        pid = int(c.get("OwningProcess") or 0)
+        raw_name = str(pid_names.get(pid) or f"PID {pid}")
+        low = raw_name.lower().removesuffix(".exe")
+        if "digitalzen" in low or pid <= 4:
+            continue
+        display = _WIN_APP_NAME_MAP.get(low) or raw_name.removesuffix(".exe")
+        remote = f"{c.get('RemoteAddress')}:{c.get('RemotePort')}"
+        m = merged.get(display)
+        if not m:
+            merged[display] = {"name": display, "pid": pid, "connections": 1, "remote_sample": remote}
+        else:
+            m["connections"] += 1
+    res = list(merged.values())
+    res.sort(key=lambda x: (-x["connections"], x["name"].lower()))
+    return res[:20]
+
+
+def get_live_network_info() -> dict[str, Any]:
+    global _prev_net_sample, _last_net_speed
+    now = time.monotonic()
+    rx, tx = _read_net_totals_win()
+    with _net_speed_lock:
+        if _prev_net_sample is not None:
+            dt = now - _prev_net_sample[0]
+            drx = max(0, rx - _prev_net_sample[1])
+            dtx = max(0, tx - _prev_net_sample[2])
+            if dt >= 0.4:
+                rx_bps = drx / dt
+                tx_bps = dtx / dt
+                _last_net_speed = {
+                    "rx_bps": round(rx_bps, 1),
+                    "tx_bps": round(tx_bps, 1),
+                    "rx_human": f"{format_bytes(rx_bps)}/s",
+                    "tx_human": f"{format_bytes(tx_bps)}/s",
+                }
+                _prev_net_sample = (now, rx, tx)
+        else:
+            _prev_net_sample = (now, rx, tx)
+        speed = dict(_last_net_speed)
+    apps = get_cached("live_net_apps", 2.5, _read_active_net_apps_win)
+    return {
+        **speed,
+        "total_rx_bytes": rx,
+        "total_tx_bytes": tx,
+        "apps": apps,
+    }
+
+
+def _fmt_duration(sec: float) -> str:
+    if sec >= 60:
+        m = int(sec // 60)
+        s = sec - m * 60
+        return f"{m}m {s:.1f}s"
+    if sec < 1.0:
+        return f"{int(round(sec * 1000))} ms"
+    return f"{sec:.2f}s"
+
+
+def _get_boot_time_uncached() -> dict[str, Any]:
+    if os.name == "nt" and shutil.which("powershell"):
+        ps = (
+            "try { "
+            "$e = Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Diagnostics-Performance/Operational';Id=100} -MaxEvents 1 -ErrorAction Stop; "
+            "$x = [xml]$e.ToXml(); "
+            "$m = @{}; foreach($d in $x.Event.EventData.Data){$m[$d.Name]=$d.'#text'}; "
+            "@{boot=[double]$m['BootTime'];main=[double]$m['MainPathBootTime'];post=[double]$m['BootPostBootTime']} | ConvertTo-Json -Compress "
+            "} catch { '' }"
+        )
+        rc, out, _ = run_cmd(["powershell", "-NoProfile", "-Command", ps], timeout=8)
+        if rc == 0 and out.strip():
+            try:
+                data = json.loads(out.strip())
+                total_sec = float(data.get("boot") or 0) / 1000.0
+                main_sec = float(data.get("main") or 0) / 1000.0
+                post_sec = float(data.get("post") or 0) / 1000.0
+                if total_sec > 0:
+                    return {
+                        "total_sec": round(total_sec, 2),
+                        "total_human": _fmt_duration(total_sec),
+                        "summary": f"Last Windows boot finished in {_fmt_duration(total_sec)} (main path {_fmt_duration(main_sec)}, post-boot {_fmt_duration(post_sec)}).",
+                        "breakdown": [
+                            {"label": "Main Path", "sec": round(main_sec, 2), "human": _fmt_duration(main_sec)},
+                            {"label": "Post-Boot", "sec": round(post_sec, 2), "human": _fmt_duration(post_sec)},
+                        ],
+                        "slow_services": [],
+                    }
+            except (json.JSONDecodeError, ValueError):
+                pass
+    return {
+        "total_sec": 0.0,
+        "total_human": "—",
+        "summary": "Windows boot diagnostics event log unavailable.",
+        "breakdown": [],
+        "slow_services": [],
+    }
+
+
+def get_boot_time_info() -> dict[str, Any]:
+    return get_cached("boot_time_info", 60.0, _get_boot_time_uncached)
+
+
 def scan_downloads_and_dupes() -> dict[str, Any]:
     dl = HOME / "Downloads"
     exts = {".exe", ".msi", ".zip", ".7z", ".iso", ".appimage", ".rpm", ".deb", ".gz", ".xz"}
@@ -4853,7 +5057,12 @@ def scan_downloads_and_dupes() -> dict[str, Any]:
         by_hash: dict[str, list[dict[str, Any]]] = {}
         for p in paths:
             try:
-                by_hash.setdefault(_file_sha256(p), []).append({"name": p.name, "path": str(p), "mtime": int(p.stat().st_mtime)})
+                by_hash.setdefault(_file_sha256(p), []).append({
+                    "name": p.name,
+                    "path": str(p),
+                    "mtime": int(p.stat().st_mtime),
+                    "is_image": p.suffix.lower() in _IMAGE_PREVIEW_EXTS,
+                })
             except OSError:
                 continue
         for dig, grp in by_hash.items():
@@ -5461,6 +5670,37 @@ class BonjohrWinHandler(BaseHTTPRequestHandler):
             self.send_json({"items": list_startup_apps(), "self_enabled": is_self_autostart_enabled()})
         elif path == "/api/startup/available":
             self.send_json({"apps": list_available_startup_apps()})
+        elif path == "/api/startup/boot-time":
+            self.send_json(get_boot_time_info())
+        elif path == "/api/network/live":
+            self.send_json(get_live_network_info())
+        elif path == "/api/storage/file-preview":
+            qs = urllib.parse.parse_qs(parsed.query)
+            raw_p = (qs.get("path") or [""])[0]
+            try:
+                dl_root = (HOME / "Downloads").resolve()
+                fp = Path(raw_p).resolve()
+                if (
+                    not raw_p
+                    or fp.is_symlink()
+                    or not fp.is_file()
+                    or dl_root not in fp.parents
+                    or fp.suffix.lower() not in _IMAGE_PREVIEW_EXTS
+                    or fp.stat().st_size > 15 * 1024 * 1024
+                ):
+                    self.send_json({"error": "Preview unavailable."}, status=404)
+                    return
+                ctype = mimetypes.guess_type(fp.name)[0] or "application/octet-stream"
+                data = fp.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Cache-Control", "private, max-age=60")
+                self.end_headers()
+                self.wfile.write(data)
+            except OSError:
+                self.send_json({"error": "Preview error."}, status=404)
         elif path == "/api/health/export":
             stats = get_stats()
             snapshot = {

@@ -48,10 +48,13 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = (BASE_DIR / "web").resolve()
 AUTH_TOKEN = secrets.token_urlsafe(24)
 
-APP_VERSION = "1.9.5"
-APP_VERSION_LABEL = "1.9.5"
+APP_VERSION = "1.9.6"
+APP_VERSION_LABEL = "1.9.6"
 DEFAULT_GITHUB_REPO = "Mazen-bonjohr/bonjohr-optimizer"
 APP_CHANGELOG = [
+    "Added Duplicate File Finder image previews + Keep Newest / Keep Oldest bulk actions, Boot Time & Slow Services tracker, Live Network Speed badge/graph + Active Apps table, one-click Update All, Release Notes viewer, and slimmer Bazzite Chrome flags",
+    "Replaced DNS with OS Update (Bazzite rpm-ostree / Windows Update) in System Health Score, hid running games from Game Mode Boost optional apps, and added 5s auto-close on the summary card",
+    "Upgraded Linux Task Manager to detect any user app dynamically using real PSS memory, made global Camera/Mic disable persistent across reboots on Bazzite, and fixed Homebrew cache scan/cleanup",
     "Show trimmed amount and RAM before/after summary after Trim Page Cache / RAM Trim, remove RAM Usage from Temp Cleanup Complete, and auto-check for program updates on startup (notify only without auto-updating)",
     "Bundled official WireGuard & OpenVPN MSI installers in Windows release ZIP (tools\\vpn\\) for instant offline one-click setup",
     "Added integrated Windows WireGuard (.conf) tunnel connect/disconnect, DPAPI-encrypted Remember Login for OpenVPN, and native Windows OpenFileDialog VPN import",
@@ -1034,21 +1037,53 @@ _NON_APP_SKIP = {
     "gpg-agent", "dconf-service", "tracker-miner-f", "baloo_file", "kglobalacceld",
     "xembedsniproxy", "gmenudbusmenupr", "ksystemstats", "kscreen_backend",
     "discovernotifier", "DiscoverNotifie", "digitalzen",
+    "baloorunner", "kaccess", "kactivitymanage", "foreground_boos", "foreground_booster",
 }
 
 
-def _classify_app_name(name: str, cmdline: str) -> str | None:
+def _cmd_exe_name(cmdline: str) -> str:
+    if not cmdline:
+        return ""
+    first = cmdline.split(" ", 1)[0].strip().strip('"').strip("'")
+    if not first:
+        return ""
+    return os.path.basename(first)
+
+
+def _classify_app_name(
+    name: str,
+    cmdline: str,
+    *,
+    rss_mb: float = 0.0,
+    gpu_pct: int = 0,
+    vram_mb: int = 0,
+    is_owned: bool = False,
+) -> str | None:
     low_name = (name or "").strip().lower()
     low_cmd = (cmdline or "").lower()
+    exe_name = _cmd_exe_name(cmdline)
+    low_exe = exe_name.lower()
     if "digitalzen" in low_name or "digitalzen" in low_cmd:
         return None
-    if "bonjohr-profile" in low_cmd or "bonjohr-optimizer" in low_cmd:
+    if (
+        "bonjohr-profile" in low_cmd
+        or "--class=bonjohr-optimizer" in low_cmd
+        or "/bonjohr-optimizer/app.py" in low_cmd
+        or "/bonjohr-optimizer/tray_helper.py" in low_cmd
+        or "/bonjohr-optimizer/launch.sh" in low_cmd
+    ):
         return "Bonjohr Optimizer"
     if low_name in _APP_NAME_MAP:
         return _APP_NAME_MAP[low_name]
-    if low_name in _NON_APP_SKIP or low_name.startswith(("kworker", "migration", "rcu_", "irq/", "cpuhp", "ksoftirqd")):
+    if low_exe in _APP_NAME_MAP:
+        return _APP_NAME_MAP[low_exe]
+    if (
+        low_name in _NON_APP_SKIP
+        or low_exe in _NON_APP_SKIP
+        or low_name.startswith(("kworker", "migration", "rcu_", "irq/", "cpuhp", "ksoftirqd"))
+    ):
         return None
-    # Hide internal Electron/Chromium sub-helpers whose comm might differ
+    # Hide internal Electron/Chromium sub-helpers and system daemons whose comm might differ
     if "crashpad" in low_name or low_name.startswith(("xdg-", "systemd-", "gvfs", "kio_", "kwallet", "kscreen", "drkonqi")):
         return None
     # Detect Wine/Proton games running as *.exe
@@ -1059,21 +1094,97 @@ def _classify_app_name(name: str, cmdline: str) -> str | None:
             exe_low = exe.lower()
             if exe_low not in ("winedevice.exe", "services.exe", "plugplay.exe", "svchost.exe", "rpcss.exe", "explorer.exe", "tabtip.exe", "conhost.exe", "wineboot.exe", "start.exe"):
                 return exe[:-4].replace("_", " ").strip() or exe
-    # Only include recognized apps or user-launched Flatpak/AppImage/GUI binaries
+    # Recognized Flatpak/AppImage/GUI binaries
     if "/app/bin/" in low_cmd or "/app/extra/" in low_cmd or "/tmp/.mount_" in low_cmd:
-        return name.replace("-", " ").title()
+        return (name or exe_name).replace("-", " ").title()
+    # Windows-style dynamic detection for any other user-owned app:
+    # 1) binaries launched from common user app folders (/.local/bin/, /opt/, /applications/)
+    # 2) any non-helper process using >= 40 MB RAM or any GPU/VRAM (excluding /usr/libexec/ & /usr/lib/)
+    if is_owned:
+        is_user_app_path = any(p in low_cmd for p in ("/.local/bin/", "/opt/", "/applications/"))
+        is_sys_helper = any(low_cmd.startswith(p) for p in ("/usr/libexec/", "/usr/lib/", "/usr/lib64/", "/libexec/"))
+        if is_user_app_path or (not is_sys_helper and (rss_mb >= 40 or gpu_pct > 0 or vram_mb > 0)):
+            display = exe_name if (exe_name and len(exe_name) > len(name)) else name
+            display = display.strip()
+            if display:
+                return display
     return None
+
+
+def _read_proc_pss_mb(pid: int) -> float | None:
+    """Return proportional set size (PSS) in MB from /proc/<pid>/smaps_rollup, or None if unavailable."""
+    try:
+        with open(f"/proc/{pid}/smaps_rollup", "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if line.startswith("Pss:"):
+                    return int(line.split()[1]) / 1024.0
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
+def _is_game_process(comm: str, cmdline: str, user_skip: set[str], user_extra: set[str]) -> bool:
+    """Return True if a process looks like a running game (reuses Auto Game Mode rules)."""
+    comm_low = (comm or "").lower()
+    if comm_low in user_skip:
+        return False
+    if user_extra and any(x in comm_low for x in user_extra):
+        return True
+    if comm_low in _AUTO_GM_SKIP_COMM:
+        return False
+    if comm_low == "gamescope":
+        return True
+    cmd_low = (cmdline or "").lower()
+    if not cmd_low or "bonjohr" in cmd_low or "digitalzen" in cmd_low:
+        return False
+    if any(x in cmd_low for x in user_skip):
+        return False
+    if user_extra and any(x in cmd_low for x in user_extra):
+        return True
+    if "steamapps/common/" in cmd_low and not any(
+        skip in cmd_low for skip in ("steamwebhelper", "crashhandler", "unitycrashhandler", "proton ")
+    ):
+        m = re.search(r"steamapps/common/([^/]+)", cmdline, re.IGNORECASE)
+        app_folder = m.group(1) if m else ""
+        if app_folder.lower() not in _AUTO_GM_SKIP_STEAM_APPS and "wallpaper" not in app_folder.lower():
+            return True
+    if comm_low in ("wine64-preloader", "wine-preloader") or ".exe" in cmd_low:
+        m = re.search(r"([^/\\]+\.exe)", cmdline, re.IGNORECASE)
+        if m:
+            exe = m.group(1)
+            if exe.lower() not in _AUTO_GM_SKIP_EXE and "setup" not in exe.lower():
+                return True
+    return False
 
 
 def _group_processes_into_apps(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     groups: dict[str, dict[str, Any]] = {}
+    total_mem_bytes = float(read_meminfo().get("total") or 0)
+    s = _app_settings.get()
+    user_skip = {str(x).strip().lower() for x in (s.get("auto_game_skip_apps") or []) if str(x).strip()}
+    user_extra = {str(x).strip().lower() for x in (s.get("auto_game_extra_apps") or []) if str(x).strip()}
+    active_game_low = str(_auto_gm_state.get("app") or "").strip().lower()
     for r in rows:
         pid = r["pid"]
         cmdline = _read_proc_cmdline(pid)
-        app_name = _classify_app_name(r["name"], cmdline)
+        owned = _is_owned_by_me(pid)
+        app_name = _classify_app_name(
+            r["name"],
+            cmdline,
+            rss_mb=float(r["rss_mb"]),
+            gpu_pct=int(r["gpu_pct"]),
+            vram_mb=int(r["vram_mb"]),
+            is_owned=owned,
+        )
         if not app_name:
             continue
-        is_stoppable = _is_owned_by_me(pid) and not _is_protected_process(pid, r["name"], cmdline)
+        pss_mb = _read_proc_pss_mb(pid)
+        eff_mb = pss_mb if pss_mb is not None else float(r["rss_mb"])
+        eff_mem_pct = (eff_mb * 1024.0 * 1024.0 / total_mem_bytes) * 100.0 if total_mem_bytes > 0 else float(r["mem_pct"])
+        is_stoppable = owned and not _is_protected_process(pid, r["name"], cmdline)
+        is_game = _is_game_process(r["name"], cmdline, user_skip, user_extra) or (
+            bool(active_game_low) and app_name.lower() == active_game_low
+        )
         g = groups.get(app_name)
         if not g:
             groups[app_name] = {
@@ -1082,20 +1193,21 @@ def _group_processes_into_apps(rows: list[dict[str, Any]]) -> list[dict[str, Any
                 "proc_count": 1,
                 "name": app_name,
                 "cpu_pct": float(r["cpu_pct"]),
-                "rss_mb": float(r["rss_mb"]),
-                "mem_pct": float(r["mem_pct"]),
+                "rss_mb": round(eff_mb, 1),
+                "mem_pct": round(eff_mem_pct, 1),
                 "gpu_pct": int(r["gpu_pct"]),
                 "gpu_mem_pct": int(r["gpu_mem_pct"]),
                 "vram_mb": int(r["vram_mb"]),
                 "gpu_type": r["gpu_type"],
                 "can_stop": is_stoppable,
+                "is_game": is_game,
             }
         else:
             g["pids"].append(pid)
             g["proc_count"] += 1
             g["cpu_pct"] = min(100.0, round(g["cpu_pct"] + float(r["cpu_pct"]), 1))
-            g["rss_mb"] = round(g["rss_mb"] + float(r["rss_mb"]), 1)
-            g["mem_pct"] = round(g["mem_pct"] + float(r["mem_pct"]), 1)
+            g["rss_mb"] = round(g["rss_mb"] + eff_mb, 1)
+            g["mem_pct"] = round(g["mem_pct"] + eff_mem_pct, 1)
             g["gpu_pct"] = min(100, g["gpu_pct"] + int(r["gpu_pct"]))
             g["gpu_mem_pct"] = min(100, max(g["gpu_mem_pct"], int(r["gpu_mem_pct"])))
             g["vram_mb"] += int(r["vram_mb"])
@@ -1106,6 +1218,8 @@ def _group_processes_into_apps(rows: list[dict[str, Any]]) -> list[dict[str, Any
                     g["gpu_type"] = r["gpu_type"]
             if not is_stoppable:
                 g["can_stop"] = False
+            if is_game:
+                g["is_game"] = True
     apps = list(groups.values())
     apps.sort(key=lambda a: (a["cpu_pct"], a["gpu_pct"], a["rss_mb"]), reverse=True)
     return apps
@@ -1387,6 +1501,39 @@ def get_brew_cache_dir() -> Path | None:
     return None
 
 
+def _parse_brew_free_bytes(output: str) -> int:
+    """Parse bytes from `brew cleanup -n --prune=all -s` output."""
+    if not output:
+        return 0
+    m = re.search(r"free approximately\s+([\d.]+)\s*([KMGT]?i?B)", output, re.IGNORECASE)
+    if not m:
+        return 0
+    val = float(m.group(1))
+    unit = m.group(2).upper()
+    mult = {
+        "B": 1,
+        "KB": 1000,
+        "KIB": 1024,
+        "MB": 1000**2,
+        "MIB": 1024**2,
+        "GB": 1000**3,
+        "GIB": 1024**3,
+        "TB": 1000**4,
+        "TIB": 1024**4,
+    }.get(unit, 1)
+    return int(val * mult)
+
+
+def get_brew_reclaimable_bytes() -> int:
+    """Return bytes that `brew cleanup --prune=all -s` will actually remove (excludes api/bootsnap metadata)."""
+    if not shutil.which("brew"):
+        return 0
+    rc, out, err = run_cmd(["brew", "cleanup", "-n", "--prune=all", "-s"], timeout=15)
+    if rc != 0:
+        return 0
+    return _parse_brew_free_bytes(f"{out}\n{err}")
+
+
 def find_browser_cookie_files() -> tuple[list[tuple[str, Path]], list[str]]:
     """Locate website cookie databases across installed browsers (skips bonjohr-profile & extension cookies)."""
     chromium_roots = [
@@ -1498,7 +1645,7 @@ def scan_cleanup() -> list[dict[str, Any]]:
     trash_b = dir_size(trash_files) + dir_size(trash_info)
     pip_b = dir_size(pip_dir)
     font_b = dir_size(font_dir)
-    brew_b = dir_size(brew_cache) if brew_cache else 0
+    brew_b = get_brew_reclaimable_bytes() if brew_cache else 0
     shader_b = dir_size(shader_dir)
 
     cookie_files, cookie_browsers = find_browser_cookie_files()
@@ -1554,7 +1701,7 @@ def scan_cleanup() -> list[dict[str, Any]]:
         {
             "id": "brew_cache",
             "name": "Homebrew Cache",
-            "desc": "Runs `brew cleanup` to remove stale downloads & old package versions.",
+            "desc": "Removes cached Homebrew downloads & old versions (`brew cleanup --prune=all -s`). Keeps api/bootsnap metadata.",
             "size_bytes": brew_b,
             "size_human": format_bytes(brew_b),
             "safe": True,
@@ -1655,9 +1802,16 @@ def execute_cleanup_job(job_id: str, targets: list[str]) -> None:
                 total_freed += freed
                 append_job_log(job_id, f"Cleared Steam shader cache: freed {format_bytes(freed)}")
             elif tid == "brew_cache":
-                rc = run_cmd_streaming(job_id, ["brew", "cleanup", "-s"], timeout=120)
+                brew_cache = get_brew_cache_dir()
+                before_brew = dir_size(brew_cache) if brew_cache else 0
+                rc = run_cmd_streaming(job_id, ["brew", "cleanup", "--prune=all", "-s"], timeout=120)
+                after_brew = dir_size(brew_cache) if brew_cache else 0
+                freed_brew = max(0, before_brew - after_brew)
+                total_freed += freed_brew
                 if rc != 0:
                     errors += 1
+                else:
+                    append_job_log(job_id, f"Cleared Homebrew cache: freed {format_bytes(freed_brew)}")
             elif tid == "flatpak_unused":
                 rc = run_cmd_streaming(job_id, ["flatpak", "uninstall", "--unused", "-y", "--noninteractive"], timeout=180)
                 if rc != 0:
@@ -2023,8 +2177,17 @@ def check_updates() -> dict[str, Any]:
             pass
 
     rc3, ostree_out, ostree_err = run_cmd(["rpm-ostree", "upgrade", "--check"], timeout=45)
-    os_check = ostree_out or ostree_err or "Could not check OS updates."
-    os_has_update = rc3 == 0 and "available" in os_check.lower() and "no upgrade" not in os_check.lower()
+    os_check = (ostree_out or ostree_err or "Could not check OS updates.").strip()
+    os_low = os_check.lower()
+    if rc3 == 77 or "no updates available" in os_low or "no upgrade" in os_low:
+        os_has_update = False
+        os_checked = True
+    elif rc3 == 0 and "available" in os_low:
+        os_has_update = True
+        os_checked = True
+    else:
+        os_has_update = False
+        os_checked = False
 
     return {
         "flatpak": fp_updates,
@@ -2033,6 +2196,7 @@ def check_updates() -> dict[str, Any]:
         "brew_error": err2 if rc2 != 0 else "",
         "system_check": os_check,
         "system_has_update": os_has_update,
+        "system_update_checked": os_checked,
     }
 
 
@@ -2649,6 +2813,7 @@ class AppSettings:
             "update_url": "",
             "ui_settings": {},
             "ignored_updates": [],
+            "global_mic_disabled": False,
         }
         try:
             if APP_CFG_PATH.exists():
@@ -2675,9 +2840,19 @@ class AppSettings:
                         defaults["ui_settings"] = raw["ui_settings"]
                     if isinstance(raw.get("ignored_updates"), list):
                         defaults["ignored_updates"] = [str(x) for x in raw["ignored_updates"][:500]]
+                    defaults["global_mic_disabled"] = bool(raw.get("global_mic_disabled", False))
         except Exception:
             pass
         return defaults
+
+    def is_global_mic_disabled(self) -> bool:
+        with self._lock:
+            return bool(self._config.get("global_mic_disabled", False))
+
+    def set_global_mic_disabled(self, disabled: bool) -> None:
+        with self._lock:
+            self._config["global_mic_disabled"] = bool(disabled)
+            self._save()
 
     def _save(self) -> None:
         try:
@@ -3828,27 +4003,129 @@ def toggle_camera_permission(app_id: str, allow: bool) -> tuple[bool, int, dict[
     return True, 200, {"ok": True, "message": f"Camera {state_word} for {app_id}. Restart the app for changes to apply."}
 
 
+_CAMERA_BLACKLIST_PATH = Path("/etc/modprobe.d/bonjohr-disable-camera.conf")
+_MIC_GUARD_SCRIPT_PATH = HOME / ".config" / "bonjohr-optimizer" / "mic-mute-guard.sh"
+_MIC_GUARD_AUTOSTART_PATH = AUTOSTART_DIR / "bonjohr-mic-mute.desktop"
+
+
+def _is_global_linux_camera_allowed() -> bool:
+    return not _CAMERA_BLACKLIST_PATH.exists()
+
+
 def toggle_global_camera(allow: bool) -> tuple[bool, int, dict[str, Any]]:
-    target_mods = ["uvcvideo"]
     if not allow:
-        loaded = _linux_camera_modules()
-        if not loaded:
-            return False, 400, {"error": "No camera kernel driver (uvcvideo / v4l2loopback) is currently loaded."}
-        failed = []
-        for mod in loaded:
-            rc, _, err = run_cmd(["pkexec", "modprobe", "-r", mod], timeout=45)
-            if rc != 0:
-                failed.append(f"{mod}: {err.strip() or 'in use or cancelled'}")
-        if failed:
-            return False, 500, {"error": "Could not disable camera driver: " + "; ".join(failed)}
-        return True, 200, {"ok": True, "allowed": False, "message": f"Disabled camera driver(s): {', '.join(loaded)}."}
-    rc, _, err = run_cmd(["pkexec", "modprobe", "uvcvideo"], timeout=45)
+        script = (
+            f"cat <<'EOF' > {_CAMERA_BLACKLIST_PATH}\n"
+            "# Managed by Bonjohr Optimizer (permanent camera disable)\n"
+            "blacklist uvcvideo\n"
+            "install uvcvideo /bin/false\n"
+            "blacklist v4l2loopback\n"
+            "install v4l2loopback /bin/false\n"
+            "EOF\n"
+            f"chmod 644 {_CAMERA_BLACKLIST_PATH}\n"
+            "failed=''\n"
+            "for m in uvcvideo v4l2loopback; do\n"
+            "  if grep -q \"^$m \" /proc/modules 2>/dev/null; then\n"
+            "    modprobe -r \"$m\" 2>/dev/null || failed=\"$failed $m\"\n"
+            "  fi\n"
+            "done\n"
+            "if [ -n \"$failed\" ]; then echo \"IN_USE:$failed\"; fi\n"
+        )
+        rc, out, err = run_cmd(["pkexec", "sh", "-c", script], timeout=45)
+        if rc != 0:
+            return False, 500, {"error": (err or out or "Could not permanently disable camera.").strip()}
+        if "IN_USE:" in (out or ""):
+            in_use = (out or "").split("IN_USE:", 1)[1].strip()
+            return True, 200, {
+                "ok": True,
+                "allowed": False,
+                "message": f"Camera permanently disabled for future reboots, but currently in use ({in_use}). Close that app or restart to finish unloading.",
+            }
+        return True, 200, {
+            "ok": True,
+            "allowed": False,
+            "message": "Camera permanently disabled (blocked across reboots).",
+        }
+    script = f"rm -f {_CAMERA_BLACKLIST_PATH} && (modprobe uvcvideo 2>/dev/null || true)\n"
+    rc, out, err = run_cmd(["pkexec", "sh", "-c", script], timeout=45)
     if rc != 0:
-        return False, 500, {"error": (err or "Could not re-enable uvcvideo driver.").strip()}
-    return True, 200, {"ok": True, "allowed": True, "message": "Camera driver (uvcvideo) enabled."}
+        return False, 500, {"error": (err or out or "Could not re-enable camera.").strip()}
+    return True, 200, {"ok": True, "allowed": True, "message": "Camera permanently enabled."}
+
+
+def _set_all_linux_mic_mute(mute: bool) -> tuple[bool, str]:
+    mute_val = "1" if mute else "0"
+    if shutil.which("pactl"):
+        rc, out, err = run_cmd(["pactl", "list", "sources", "short"], timeout=5)
+        muted_any = False
+        last_err = ""
+        if rc == 0 and out:
+            for line in out.splitlines():
+                cols = line.split("\t")
+                if len(cols) >= 2 and ".monitor" not in cols[1]:
+                    src_rc, _, src_err = run_cmd(["pactl", "set-source-mute", cols[0].strip(), mute_val], timeout=5)
+                    if src_rc == 0:
+                        muted_any = True
+                    elif src_err:
+                        last_err = src_err.strip()
+        if muted_any:
+            return True, ""
+        # Fallback to @DEFAULT_SOURCE@ if list had no non-monitor entries
+        src_rc, src_out, src_err = run_cmd(["pactl", "set-source-mute", "@DEFAULT_SOURCE@", mute_val], timeout=5)
+        if src_rc == 0:
+            return True, ""
+        return False, (last_err or src_err or src_out or "Could not update microphone mute state.").strip()
+    if shutil.which("wpctl"):
+        rc, out, err = run_cmd(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", mute_val], timeout=5)
+        if rc == 0:
+            return True, ""
+        return False, (err or out or "Could not update microphone mute state.").strip()
+    return False, "Neither pactl nor wpctl is available to toggle microphone."
+
+
+def _sync_mic_guard_autostart(disabled: bool) -> None:
+    try:
+        if disabled:
+            _MIC_GUARD_SCRIPT_PATH.parent.mkdir(parents=True, exist_ok=True)
+            _MIC_GUARD_SCRIPT_PATH.write_text(
+                "#!/bin/sh\n"
+                "sleep 3\n"
+                "if command -v pactl >/dev/null 2>&1; then\n"
+                "  for id in $(pactl list sources short 2>/dev/null | awk '$2 !~ /\\.monitor$/ {print $1}'); do\n"
+                "    pactl set-source-mute \"$id\" 1\n"
+                "  done\n"
+                "elif command -v wpctl >/dev/null 2>&1; then\n"
+                "  wpctl set-mute @DEFAULT_AUDIO_SOURCE@ 1\n"
+                "fi\n",
+                encoding="utf-8",
+            )
+            os.chmod(_MIC_GUARD_SCRIPT_PATH, 0o755)
+            AUTOSTART_DIR.mkdir(parents=True, exist_ok=True)
+            _MIC_GUARD_AUTOSTART_PATH.write_text(
+                "[Desktop Entry]\n"
+                "Type=Application\n"
+                "Name=Bonjohr Mic Mute Guard\n"
+                f"Exec={_MIC_GUARD_SCRIPT_PATH}\n"
+                "OnlyShowIn=KDE;GNOME;XFCE;LXQt;\n"
+                "NoDisplay=true\n"
+                "X-GNOME-Autostart-enabled=true\n",
+                encoding="utf-8",
+            )
+        else:
+            _MIC_GUARD_AUTOSTART_PATH.unlink(missing_ok=True)
+            _MIC_GUARD_SCRIPT_PATH.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _enforce_persistent_mic_state() -> None:
+    if _app_settings.is_global_mic_disabled():
+        _set_all_linux_mic_mute(True)
 
 
 def _is_global_linux_mic_allowed() -> bool:
+    if _app_settings.is_global_mic_disabled():
+        return False
     if shutil.which("pactl"):
         rc, out, _ = run_cmd(["pactl", "get-source-mute", "@DEFAULT_SOURCE@"], timeout=3)
         if rc == 0 and out:
@@ -3876,18 +4153,17 @@ def toggle_mic_permission(app_id: str, allow: bool) -> tuple[bool, int, dict[str
 
 
 def toggle_global_mic(allow: bool) -> tuple[bool, int, dict[str, Any]]:
-    mute_val = "0" if allow else "1"
-    if shutil.which("pactl"):
-        rc, out, err = run_cmd(["pactl", "set-source-mute", "@DEFAULT_SOURCE@", mute_val], timeout=5)
-        if rc == 0:
-            return True, 200, {"ok": True, "allowed": allow, "message": f"Microphone {'unmuted' if allow else 'muted'} for all apps."}
-        return False, 500, {"error": (err or out or "Could not update microphone mute state.").strip()}
-    if shutil.which("wpctl"):
-        rc, out, err = run_cmd(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "0" if allow else "1"], timeout=5)
-        if rc == 0:
-            return True, 200, {"ok": True, "allowed": allow, "message": f"Microphone {'unmuted' if allow else 'muted'} for all apps."}
-        return False, 500, {"error": (err or out or "Could not update microphone mute state.").strip()}
-    return False, 400, {"error": "Neither pactl nor wpctl is available to toggle microphone."}
+    ok, err = _set_all_linux_mic_mute(not allow)
+    if not ok:
+        return False, 500, {"error": err}
+    _app_settings.set_global_mic_disabled(not allow)
+    _sync_mic_guard_autostart(not allow)
+    msg = (
+        "Microphone permanently enabled (unmuted across logins)."
+        if allow
+        else "Microphone permanently disabled (muted across logins and reboots)."
+    )
+    return True, 200, {"ok": True, "allowed": allow, "message": msg}
 
 
 def get_privacy_status() -> dict[str, Any]:
@@ -4069,7 +4345,7 @@ def get_privacy_status() -> dict[str, Any]:
         "mic_apps": mic_active_list + hist_mic,
         "camera_count": len(cam_active_list),
         "mic_count": len(mic_active_list),
-        "global_camera_allowed": bool(cam_mods),
+        "global_camera_allowed": _is_global_linux_camera_allowed(),
         "global_mic_allowed": _is_global_linux_mic_allowed(),
         "camera_modules": cam_mods,
     }
@@ -4623,6 +4899,176 @@ def _file_sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+_IMAGE_PREVIEW_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif"}
+_net_speed_lock = threading.Lock()
+_prev_net_sample: tuple[float, int, int] | None = None
+_last_net_speed: dict[str, Any] = {"rx_bps": 0.0, "tx_bps": 0.0, "rx_human": "0 B/s", "tx_human": "0 B/s"}
+
+
+def _read_net_totals_linux() -> tuple[int, int]:
+    rx_total = 0
+    tx_total = 0
+    try:
+        with open("/proc/net/dev", "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh.readlines()[2:]:
+                if ":" not in line:
+                    continue
+                iface, rest = line.split(":", 1)
+                iface = iface.strip()
+                if iface == "lo" or iface.startswith(("docker", "veth", "virbr", "br-")):
+                    continue
+                cols = rest.split()
+                if len(cols) >= 9:
+                    rx_total += int(cols[0])
+                    tx_total += int(cols[8])
+    except (OSError, ValueError):
+        pass
+    return rx_total, tx_total
+
+
+def _read_active_net_apps_linux() -> list[dict[str, Any]]:
+    rc, out, _ = run_cmd(["ss", "-tunp", "state", "established"], timeout=4)
+    if rc != 0 or not out:
+        return []
+    groups: dict[tuple[str, int], dict[str, Any]] = {}
+    for line in out.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) < 5:
+            continue
+        remote = parts[4]
+        if remote.startswith(("127.", "[::1]", "::1:", "localhost")):
+            continue
+        m = re.search(r'\("([^"]+)",pid=(\d+)', line)
+        if not m:
+            continue
+        raw_name = m.group(1)
+        pid = int(m.group(2))
+        cmd = _read_proc_cmdline(pid)
+        if "digitalzen" in raw_name.lower() or "digitalzen" in cmd.lower():
+            continue
+        display = _classify_app_name(raw_name, cmd, is_owned=True) or raw_name
+        key = (display, pid)
+        g = groups.get(key)
+        if not g:
+            groups[key] = {"name": display, "pid": pid, "connections": 1, "remote_sample": remote}
+        else:
+            g["connections"] += 1
+    # Merge by app display name so multi-process apps appear once
+    merged: dict[str, dict[str, Any]] = {}
+    for g in groups.values():
+        nm = g["name"]
+        m = merged.get(nm)
+        if not m:
+            merged[nm] = dict(g)
+        else:
+            m["connections"] += g["connections"]
+    res = list(merged.values())
+    res.sort(key=lambda x: (-x["connections"], x["name"].lower()))
+    return res[:20]
+
+
+def get_live_network_info() -> dict[str, Any]:
+    global _prev_net_sample, _last_net_speed
+    now = time.monotonic()
+    rx, tx = _read_net_totals_linux()
+    with _net_speed_lock:
+        if _prev_net_sample is not None:
+            dt = now - _prev_net_sample[0]
+            drx = max(0, rx - _prev_net_sample[1])
+            dtx = max(0, tx - _prev_net_sample[2])
+            if dt >= 0.4:
+                rx_bps = drx / dt
+                tx_bps = dtx / dt
+                _last_net_speed = {
+                    "rx_bps": round(rx_bps, 1),
+                    "tx_bps": round(tx_bps, 1),
+                    "rx_human": f"{format_bytes(rx_bps)}/s",
+                    "tx_human": f"{format_bytes(tx_bps)}/s",
+                }
+                _prev_net_sample = (now, rx, tx)
+        else:
+            _prev_net_sample = (now, rx, tx)
+        speed = dict(_last_net_speed)
+    apps = get_cached("live_net_apps", 2.0, _read_active_net_apps_linux)
+    return {
+        **speed,
+        "total_rx_bytes": rx,
+        "total_tx_bytes": tx,
+        "apps": apps,
+    }
+
+
+def _parse_systemd_duration(val: str) -> float:
+    total = 0.0
+    for num, unit in re.findall(r"([\d.]+)\s*(min|ms|h|s)", val or ""):
+        v = float(num)
+        if unit == "h":
+            total += v * 3600.0
+        elif unit == "min":
+            total += v * 60.0
+        elif unit == "ms":
+            total += v / 1000.0
+        else:
+            total += v
+    return round(total, 2)
+
+
+def _fmt_duration(sec: float) -> str:
+    if sec >= 60:
+        m = int(sec // 60)
+        s = sec - m * 60
+        return f"{m}m {s:.1f}s"
+    if sec < 1.0:
+        return f"{int(round(sec * 1000))} ms"
+    return f"{sec:.2f}s"
+
+
+def _get_boot_time_uncached() -> dict[str, Any]:
+    breakdown: dict[str, float] = {}
+    total_sec = 0.0
+    summary = "Boot time unavailable."
+    if shutil.which("systemd-analyze"):
+        rc, out, _ = run_cmd(["systemd-analyze"], timeout=6)
+        if rc == 0 and out:
+            first = out.splitlines()[0].strip()
+            summary = first
+            for m in re.finditer(r"((?:\d+min\s*)?[\d.]+(?:ms|s))\s*\(([^)]+)\)", first):
+                breakdown[m.group(2).strip().lower()] = _parse_systemd_duration(m.group(1))
+            mt = re.search(r"=\s*((?:\d+min\s*)?[\d.]+(?:ms|s))", first)
+            if mt:
+                total_sec = _parse_systemd_duration(mt.group(1))
+    slow_services: list[dict[str, Any]] = []
+    if shutil.which("systemd-analyze"):
+        rc2, out2, _ = run_cmd(["systemd-analyze", "blame", "--no-pager"], timeout=8)
+        if rc2 == 0 and out2:
+            for line in out2.splitlines()[:8]:
+                m = re.match(r"^\s*((?:\d+min\s*)?[\d.]+(?:ms|s))\s+(\S+)", line)
+                if not m:
+                    continue
+                dur = _parse_systemd_duration(m.group(1))
+                impact = "high" if dur >= 3.0 else ("medium" if dur >= 1.0 else "low")
+                slow_services.append({
+                    "name": m.group(2),
+                    "duration_sec": dur,
+                    "duration_human": _fmt_duration(dur),
+                    "impact": impact,
+                })
+    return {
+        "total_sec": total_sec,
+        "total_human": _fmt_duration(total_sec) if total_sec > 0 else "—",
+        "summary": summary,
+        "breakdown": [
+            {"label": k.title(), "sec": v, "human": _fmt_duration(v)}
+            for k, v in breakdown.items()
+        ],
+        "slow_services": slow_services,
+    }
+
+
+def get_boot_time_info() -> dict[str, Any]:
+    return get_cached("boot_time_info", 60.0, _get_boot_time_uncached)
+
+
 def scan_downloads_and_dupes() -> dict[str, Any]:
     dl = HOME / "Downloads"
     installer_exts = {".appimage", ".rpm", ".deb", ".exe", ".msi", ".zip", ".iso", ".xz", ".gz", ".tar", ".7z"}
@@ -4659,7 +5105,12 @@ def scan_downloads_and_dupes() -> dict[str, Any]:
             try:
                 digest = _file_sha256(p)
                 st = p.stat()
-                by_hash.setdefault(digest, []).append({"name": p.name, "path": str(p), "mtime": int(st.st_mtime)})
+                by_hash.setdefault(digest, []).append({
+                    "name": p.name,
+                    "path": str(p),
+                    "mtime": int(st.st_mtime),
+                    "is_image": p.suffix.lower() in _IMAGE_PREVIEW_EXTS,
+                })
             except OSError:
                 continue
         for digest, group in by_hash.items():
@@ -5058,6 +5509,37 @@ class BonjohrHandler(BaseHTTPRequestHandler):
             self.send_json({"items": list_startup_apps(), "self_enabled": is_self_autostart_enabled()})
         elif path == "/api/startup/available":
             self.send_json({"apps": list_available_launchers()})
+        elif path == "/api/startup/boot-time":
+            self.send_json(get_boot_time_info())
+        elif path == "/api/network/live":
+            self.send_json(get_live_network_info())
+        elif path == "/api/storage/file-preview":
+            qs = urllib.parse.parse_qs(parsed.query)
+            raw_p = (qs.get("path") or [""])[0]
+            try:
+                dl_root = (HOME / "Downloads").resolve()
+                fp = Path(raw_p).resolve()
+                if (
+                    not raw_p
+                    or fp.is_symlink()
+                    or not fp.is_file()
+                    or dl_root not in fp.parents
+                    or fp.suffix.lower() not in _IMAGE_PREVIEW_EXTS
+                    or fp.stat().st_size > 15 * 1024 * 1024
+                ):
+                    self.send_json({"error": "Preview unavailable."}, status=404)
+                    return
+                ctype = mimetypes.guess_type(fp.name)[0] or "application/octet-stream"
+                data = fp.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Cache-Control", "private, max-age=60")
+                self.end_headers()
+                self.wfile.write(data)
+            except OSError:
+                self.send_json({"error": "Preview error."}, status=404)
         elif path == "/api/settings/app":
             self.send_json(_app_settings.get())
         elif path == "/api/app/update-check":
@@ -5913,6 +6395,7 @@ def main() -> None:
     start_safe_daemon("discord-rpc-init", lambda: _discord_rpc.set_view("Overview"), _logger)
     start_safe_daemon("auto-clean-check", lambda: (time.sleep(8), _app_settings.maybe_trigger_auto_clean()), _logger)
     start_safe_daemon("auto-game-mode", _auto_game_mode_loop, _logger)
+    start_safe_daemon("mic-guard-init", _enforce_persistent_mic_state, _logger)
 
     server = ThreadingHTTPServer(("127.0.0.1", args.port), BonjohrHandler)
     port = server.server_address[1]
