@@ -59,10 +59,11 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = (BASE_DIR / "web").resolve()
 AUTH_TOKEN = secrets.token_urlsafe(24)
 
-APP_VERSION = "1.9.4"
-APP_VERSION_LABEL = "1.9.4"
+APP_VERSION = "1.9.5"
+APP_VERSION_LABEL = "1.9.5"
 DEFAULT_GITHUB_REPO = "Mazen-bonjohr/bonjohr-optimizer"
 APP_CHANGELOG = [
+    "Show trimmed amount and RAM before/after summary after Trim Page Cache / RAM Trim, remove RAM Usage from Temp Cleanup Complete, and auto-check for program updates on startup (notify only without auto-updating)",
     "Bundled official WireGuard & OpenVPN MSI installers in Windows release ZIP (tools\\vpn\\) for instant offline one-click setup",
     "Added integrated Windows WireGuard (.conf) tunnel connect/disconnect, DPAPI-encrypted Remember Login for OpenVPN, and native Windows OpenFileDialog VPN import",
     "Fixed ModuleNotFoundError 'core' on embedded Python 3.12 by adding script dir to sys.path automatically",
@@ -2698,7 +2699,7 @@ def execute_update_job(job_id: str, target: str) -> None:
     finish_job(job_id, "done" if rc == 0 else "error", {"exit_code": rc})
 
 
-def trim_windows_working_sets(job_id: str) -> int:
+def trim_windows_working_sets(job_id: str, result_out: dict[str, Any] | None = None) -> int:
     before = read_meminfo()
     append_job_log(job_id, f"Before: Used {format_bytes(before['used'])}, Available {format_bytes(before['available'])}")
     trimmed = 0
@@ -2728,13 +2729,24 @@ def trim_windows_working_sets(job_id: str) -> int:
     reclaimed = max(0, before["used"] - after["used"])
     append_job_log(job_id, f"After:  Used {format_bytes(after['used'])}, Available {format_bytes(after['available'])}")
     append_job_log(job_id, f"Trimmed working sets on {trimmed} process(es). Reclaimed ~{format_bytes(reclaimed)}.")
+    if result_out is not None:
+        result_out.update(
+            {
+                "reclaimed_human": format_bytes(reclaimed),
+                "reclaimed_bytes": reclaimed,
+                "trimmed_count": trimmed,
+                "before_ram_pct": before["used_pct"],
+                "after_ram_pct": after["used_pct"],
+            }
+        )
     return 0
 
 
 def execute_boost_job(job_id: str, action: str) -> None:
     if action == "drop_caches":
-        rc = trim_windows_working_sets(job_id)
-        finish_job(job_id, "done" if rc == 0 else "error")
+        res: dict[str, Any] = {}
+        rc = trim_windows_working_sets(job_id, res)
+        finish_job(job_id, "done" if rc == 0 else "error", res if rc == 0 else None)
     elif action == "flush_dns":
         rc = run_cmd_streaming(job_id, ["ipconfig", "/flushdns"], timeout=20)
         finish_job(job_id, "done" if rc == 0 else "error")

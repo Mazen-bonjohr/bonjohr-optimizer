@@ -666,13 +666,10 @@ function runSelectedCleanup() {
     confirmLabel: "Clean Now",
     onConfirm: async () => {
       const res = await api("/api/cleanup/run", { method: "POST", body: JSON.stringify({ targets: selected }) });
-      const beforeRam = lastStats?.memory?.used_pct ?? null;
       pollJob(res.job_id, (job) => {
         if (job && job.status === "done" && job.result && job.result.freed_human) {
           toast(`Cleaned ${job.result.freed_human}!`, "ok");
-          const rows = [{ label: "Cache Freed", value: job.result.freed_human }];
-          if (beforeRam !== null) rows.unshift({ label: "RAM Usage", value: `${beforeRam.toFixed(1)}%` });
-          showBeforeAfter("Temp Cleanup Complete", rows);
+          showBeforeAfter("Temp Cleanup Complete", [{ label: "Cache Freed", value: job.result.freed_human }]);
         }
         loadCleanup();
       });
@@ -2189,8 +2186,28 @@ document.querySelectorAll("[data-boost]").forEach((btn) =>
     openConfirm({
       ...cfg,
       onConfirm: async () => {
+        const beforeRam = lastStats?.memory?.used_pct ?? null;
         const res = await api("/api/boost/action", { method: "POST", body: JSON.stringify({ action }) });
-        pollJob(res.job_id, () => refreshStats());
+        pollJob(res.job_id, async (job) => {
+          await refreshStats();
+          if (action === "drop_caches" && job && job.status === "done") {
+            const r = job.result || {};
+            const trimmed = r.reclaimed_human || "0 B";
+            const bRam = r.before_ram_pct ?? beforeRam;
+            const aRam = r.after_ram_pct ?? lastStats?.memory?.used_pct ?? null;
+            const rows = [
+              { label: isWin ? "RAM Trimmed" : "Page Cache Trimmed", value: trimmed },
+            ];
+            if (bRam !== null && aRam !== null) {
+              rows.push({ label: "RAM Usage", value: `${Number(bRam).toFixed(1)}% → ${Number(aRam).toFixed(1)}%` });
+            }
+            if (r.trimmed_count !== undefined) {
+              rows.push({ label: "Processes Trimmed", value: String(r.trimmed_count) });
+            }
+            toast(`Trimmed ${trimmed}!`, "ok");
+            showBeforeAfter(isWin ? "RAM Trim Complete" : "Page Cache Trimmed", rows);
+          }
+        });
       },
     });
   })
@@ -3064,6 +3081,20 @@ document.getElementById("setUpdateUrl").addEventListener("change", async (e) => 
 });
 
 let _selfUpdateAvailable = false; // only enabled when update is ready to install
+let _programUpdateCheckSeq = 0;
+function syncNavSettingsBadge(hasUpdate, latestLabel = "") {
+  const b = document.getElementById("navSettingsBadge");
+  if (!b) return;
+  if (hasUpdate) {
+    b.textContent = "1";
+    b.title = latestLabel ? `Program update ${latestLabel} available` : "Program update available";
+    b.classList.remove("hidden");
+  } else {
+    b.textContent = "";
+    b.title = "";
+    b.classList.add("hidden");
+  }
+}
 function setUpdateMsg(text, tone = "") {
   const msg = document.getElementById("appUpdateMsg");
   if (!msg) return;
@@ -3094,54 +3125,78 @@ syncSelfUpdateButton();
 document.getElementById("setUpdateUrl")?.addEventListener("input", () => {
   if (_selfUpdateAvailable) {
     _selfUpdateAvailable = false;
+    syncNavSettingsBadge(false);
     syncSelfUpdateButton("URL changed — click Check Updates first.");
   }
 });
 
-document.getElementById("btnCheckProgramUpdate").addEventListener("click", async () => {
+async function checkProgramUpdates({ auto = false } = {}) {
+  const seq = ++_programUpdateCheckSeq;
   const btn = document.getElementById("btnCheckProgramUpdate");
   const badge = document.getElementById("appVersionBadge");
   const isWin = window.__platformMeta?.platform === "windows";
-  btn.disabled = true;
-  _selfUpdateAvailable = false;
-  syncSelfUpdateButton("Checking for updates…");
-  setUpdateMsg("Checking for updates…");
+  const withV = (v) => (v && !/^[vV]/.test(v) ? `V${v}` : v);
+  if (!auto) {
+    if (btn) btn.disabled = true;
+    _selfUpdateAvailable = false;
+    syncNavSettingsBadge(false);
+    syncSelfUpdateButton("Checking for updates…");
+    setUpdateMsg("Checking for updates…");
+  }
   try {
     const res = await api("/api/app/update-check");
-    const withV = (v) => (v && !/^[vV]/.test(v) ? `V${v}` : v);
-    badge.textContent = res.update_available ? `${withV(res.current_label)} → ${withV(res.latest_label)}` : withV(res.current_label);
+    if (seq !== _programUpdateCheckSeq) return;
+    if (badge) {
+      badge.textContent = res.update_available
+        ? `${withV(res.current_label)} → ${withV(res.latest_label)}`
+        : withV(res.current_label);
+    }
     if (!res.update_available) {
+      _selfUpdateAvailable = false;
+      syncNavSettingsBadge(false);
       syncSelfUpdateButton("You are already on the latest version.");
       setUpdateMsg(res.message || `Version ${res.current_label} installed.`);
-      toast(`Up to date — ${res.current_label}.`, "ok");
-      btn.disabled = false;
+      if (!auto) {
+        toast(`Up to date — ${res.current_label}.`, "ok");
+        if (btn) btn.disabled = false;
+      }
       return;
     }
 
-    if (!isWin) {
+    syncNavSettingsBadge(true, withV(res.latest_label));
+
+    // Auto-check on startup only notifies and enables "Update Now" — never downloads or installs automatically.
+    if (auto || !isWin) {
       _selfUpdateAvailable = true;
       syncSelfUpdateButton(`Update to ${res.latest_label}`);
-      setUpdateMsg(`✓ Update ${res.latest_label} available! Click Update Now.`, "ok");
-      toast(`New version ${res.latest_label} available!`, "info");
-      btn.disabled = false;
+      setUpdateMsg(`✓ Update ${res.latest_label} available! Click "Update Now" when you're ready.`, "ok");
+      toast(
+        auto
+          ? `Bonjohr Optimizer ${withV(res.latest_label)} is available! Open Settings to update.`
+          : `New version ${res.latest_label} available!`,
+        "info"
+      );
+      if (!auto && btn) btn.disabled = false;
       return;
     }
 
-    // Windows: automatically download & stage immediately; enable Update Now once ready
+    // Windows manual check: download & stage automatically; enable Update Now once ready
     setUpdateMsg(`Found ${res.latest_label}! Downloading update now…`, "info");
     syncSelfUpdateButton(`Downloading ${res.latest_label}…`);
     toast(`New version ${res.latest_label} found — downloading automatically…`, "info");
     const stageRes = await api("/api/app/update-stage", { method: "POST", body: "{}" });
     pollJob(stageRes.job_id, (job) => {
-      btn.disabled = false;
+      if (btn) btn.disabled = false;
       if (job.status === "done") {
         if (job.result?.up_to_date) {
           _selfUpdateAvailable = false;
+          syncNavSettingsBadge(false);
           syncSelfUpdateButton("You are already on the latest version.");
           setUpdateMsg(`You are on the latest version — ${res.current_label}.`);
         } else {
           const ver = job.result?.version || res.latest_label;
           _selfUpdateAvailable = true;
+          syncNavSettingsBadge(true, withV(ver));
           syncSelfUpdateButton(`Install ${ver} and restart`);
           setUpdateMsg(`✓ Update ${ver} downloaded and ready to install! Click "Update Now".`, "ok");
           toast(`Update ${ver} ready to install! Click Update Now.`, "ok");
@@ -3154,13 +3209,18 @@ document.getElementById("btnCheckProgramUpdate").addEventListener("click", async
       }
     });
   } catch (err) {
-    _selfUpdateAvailable = false;
-    syncSelfUpdateButton("Update check failed — try again.");
-    setUpdateMsg(`Update check failed: ${err.message}`, "err");
-    toast(err.message, "err");
-    btn.disabled = false;
+    if (seq !== _programUpdateCheckSeq) return;
+    if (!auto) {
+      _selfUpdateAvailable = false;
+      syncSelfUpdateButton("Update check failed — try again.");
+      setUpdateMsg(`Update check failed: ${err.message}`, "err");
+      toast(err.message, "err");
+      if (btn) btn.disabled = false;
+    }
   }
-});
+}
+
+document.getElementById("btnCheckProgramUpdate").addEventListener("click", () => checkProgramUpdates({ auto: false }));
 
 // Close to System Tray & Self-Update
 document.getElementById("setCloseToTray").addEventListener("change", async (e) => {
@@ -3314,6 +3374,7 @@ document.getElementById("btnSelfUpdate").addEventListener("click", async () => {
     pollJob(res.job_id, (job) => {
       if (job.status === "done") {
         _selfUpdateAvailable = false;
+        syncNavSettingsBadge(false);
         syncSelfUpdateButton("You are already on the latest version.");
         if (job.result?.self_updating) {
           setUpdateMsg("✓ Applying update and restarting…", "ok");
@@ -4388,8 +4449,9 @@ loadDnsStatus();
 refreshStats();
 restartStatsTimer();
 setTimeout(showWelcomeMessage, 450);
-// Quietly populate Health Score (junk + OS health) & App Update badge after launch
+// Quietly populate Health Score (junk + OS health), App Update badge & Program Update check after launch
 setTimeout(refreshHsBackground, 1200);
+setTimeout(() => checkProgramUpdates({ auto: true }), 1800);
 setTimeout(() => {
   api("/api/updates/check")
     .then((d) => {

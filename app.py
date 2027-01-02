@@ -48,10 +48,11 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = (BASE_DIR / "web").resolve()
 AUTH_TOKEN = secrets.token_urlsafe(24)
 
-APP_VERSION = "1.9.4"
-APP_VERSION_LABEL = "1.9.4"
+APP_VERSION = "1.9.5"
+APP_VERSION_LABEL = "1.9.5"
 DEFAULT_GITHUB_REPO = "Mazen-bonjohr/bonjohr-optimizer"
 APP_CHANGELOG = [
+    "Show trimmed amount and RAM before/after summary after Trim Page Cache / RAM Trim, remove RAM Usage from Temp Cleanup Complete, and auto-check for program updates on startup (notify only without auto-updating)",
     "Bundled official WireGuard & OpenVPN MSI installers in Windows release ZIP (tools\\vpn\\) for instant offline one-click setup",
     "Added integrated Windows WireGuard (.conf) tunnel connect/disconnect, DPAPI-encrypted Remember Login for OpenVPN, and native Windows OpenFileDialog VPN import",
     "Fixed ModuleNotFoundError 'core' on embedded Python 3.12 by adding script dir to sys.path automatically",
@@ -2099,7 +2100,16 @@ def execute_boost_job(job_id: str, action: str) -> None:
         reclaimed = max(0, (before["cached"] + before["buffers"]) - (after["cached"] + after["buffers"]))
         if rc == 0:
             append_job_log(job_id, f"\nCache trimmed: {format_bytes(reclaimed)} of disk cache dropped.")
-            finish_job(job_id, "done", {"reclaimed_human": format_bytes(reclaimed)})
+            finish_job(
+                job_id,
+                "done",
+                {
+                    "reclaimed_human": format_bytes(reclaimed),
+                    "reclaimed_bytes": reclaimed,
+                    "before_ram_pct": before["used_pct"],
+                    "after_ram_pct": after["used_pct"],
+                },
+            )
         else:
             finish_job(job_id, "error", {"exit_code": rc})
     elif action == "flush_dns":
